@@ -1,0 +1,12 @@
+{
+  "name": "expo-scene-widget",
+  "version": "0.1.0",
+  "description": "Syncs Quick Scenes into the shared App Group so the iPhone Home Screen widget can show/run them.",
+  "main": "index.js",
+  "license": "MIT",
+  "author": "Primewave",
+  "homepage": "https://primewave.ai",
+  "peerDependencies": {
+    "expo": "*"
+  }
+}

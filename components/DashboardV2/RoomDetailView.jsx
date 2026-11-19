@@ -579,8 +579,11 @@ export default function RoomDetailView({
         const entityId = adaptiveLighting?.main?.entity_id;
         if (!entityId || !canControlHa) return;
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        guardedToggle('switch', 'toggle', { entity_id: entityId });
-    }, [adaptiveLighting, canControlHa]);
+        // Explicit turn_on/turn_off — see light toggle comment above.
+        const current = allEntities.find((e) => e.entity_id === entityId);
+        const isOn = current?.state === 'on';
+        guardedToggle('switch', isOn ? 'turn_off' : 'turn_on', { entity_id: entityId });
+    }, [adaptiveLighting, canControlHa, allEntities]);
 
     const handleAdaptiveManualColor = useCallback(() => {
         const entityId = adaptiveLighting?.main?.entity_id;
@@ -700,7 +703,14 @@ export default function RoomDetailView({
                         onSliderDragEnd={onSliderDragEnd}
                         onToggle={(id) => {
                             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                            guardedToggle('light', 'toggle', { entity_id: id });
+                            // Explicit turn_on/turn_off instead of light.toggle — toggle
+                            // inverts whatever HA's *server-side* state is, which can
+                            // disagree with what the optimistic UI just flipped to (fast
+                            // taps / delayed WS events), requiring a second press to
+                            // "catch up". Using the actual current state removes that gap.
+                            const current = actualLightEntities.find((l) => l.entity_id === id);
+                            const isOn = current?.stateObj?.state === 'on';
+                            guardedToggle('light', isOn ? 'turn_off' : 'turn_on', { entity_id: id });
                         }}
                         onTurnOn={(id, params) => {
                             guardedToggle('light', 'turn_on', { entity_id: id, ...params });
@@ -723,7 +733,9 @@ export default function RoomDetailView({
                                     needsChange={checkNeedsChange(fan.entity_id)}
                                     onToggle={(id) => {
                                         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                                        if (onToggle) onToggle('fan', 'toggle', { entity_id: id });
+                                        // Explicit turn_on/turn_off — see light toggle comment above.
+                                        const isOn = fan?.stateObj?.state === 'on';
+                                        if (onToggle) onToggle('fan', isOn ? 'turn_off' : 'turn_on', { entity_id: id });
                                     }}
                                 />
                             </View>
@@ -844,6 +856,7 @@ export default function RoomDetailView({
                 <View style={styles.headerContainer}>
                     {imageUrl ? (
                         <ImageBackground
+                            key={imageUrl}
                             source={{
                                 uri: imageUrl,
                                 headers: { Authorization: `Bearer ${haToken}` }

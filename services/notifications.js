@@ -16,9 +16,13 @@ try {
             const type = notification?.request?.content?.data?.type;
             const isIntercom = type === 'intercom';
             const event = notification?.request?.content?.data?.event;
+            const level = notification?.request?.content?.data?.level;
+            const isAlert = level === 'red' || level === 'yellow' || level === 'green'
+                || notification?.request?.content?.data?.entity_notification === true;
             const inApp = AppState.currentState === 'active';
-            const nativeCall = !isExpoGo && IntercomCall.isAvailable() && isIntercom && event === 'ringing';
-            const showSystem = isIntercom && event === 'ringing' && !inApp && !nativeCall;
+            const showIntercom = isIntercom && event === 'ringing' && !inApp;
+            const showAlert = isAlert && !isIntercom;
+            const showSystem = showIntercom || showAlert;
             return {
                 shouldShowAlert: showSystem,
                 shouldPlaySound: showSystem,
@@ -46,13 +50,23 @@ async function getCurrentUserId() {
     }
 }
 
+let lastRegisteredKey = '';
+let lastKnownUserId = '';
 async function registerTokenWithBackend(token, voipToken) {
     const adminUrl = await getAdminUrl();
     const voip = String(voipToken || IntercomCall.getVoipToken() || '').trim();
     const expo = String(token || lastExpoToken || '').trim();
     const rowToken = expo || (voip ? `voip:${voip}` : '');
     if (!adminUrl || !rowToken) return;
+    // Skip firing a `voip:…`-only registration once we already have (or are
+    // about to have) the real Expo token — avoids two near-simultaneous
+    // requests racing each other on the backend's unique voipToken column.
+    if (rowToken.startsWith('voip:') && lastExpoToken) return;
+    const dedupeKey = `${rowToken}|${voip}`;
+    if (dedupeKey === lastRegisteredKey) return;
+    lastRegisteredKey = dedupeKey;
     const userId = await getCurrentUserId();
+    if (userId) lastKnownUserId = userId;
     const haToken = await getHaToken().catch(() => '');
     const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
     const response = await fetch(`${base}api/notifications/register`, {
@@ -92,6 +106,9 @@ export function startNativeIncomingCalls() {
         const data = notification?.request?.content?.data;
         maybeReportAndroidIncoming(data);
         if (data?.type === 'intercom' && (data.event === 'answered' || data.event === 'ended')) {
+            const owner = String(data.answeredByUserId || '');
+            // An "answered" notice for this phone must not cut its own mic.
+            if (data.event === 'answered' && owner && lastKnownUserId && owner === lastKnownUserId) return;
             IntercomCall.endCall(data.event === 'ended' ? 'remote' : 'answered');
         }
     });

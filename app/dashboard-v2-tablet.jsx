@@ -4,6 +4,7 @@ import ButlerVoiceModal from '../components/DashboardV2/ButlerVoiceModal';
 import { setIntercomUnlockService } from '../services/intercomHaBridge';
 import { canOpenButlerCall, requestButlerMicPermission, runButlerBackgroundSetup } from '../services/butler/openButlerCall';
 import { registerForPushNotificationsAsync } from '../services/notifications';
+import { startSceneWidgetSync, syncSceneWidgetScenes, isWidgetControl } from '../services/sceneWidget';
 import { getButlerBackendUrl } from '../utils/butlerBackend';
 import { fetchEnrichedLightMappings } from '../utils/lightMappingsClient';
 import { CF } from '../utils/typography';
@@ -42,7 +43,7 @@ import { LockOpen } from 'lucide-react-native';
 import { FrigateService } from '../services/frigate';
 import * as SecureStore from 'expo-secure-store';
 import { startHeartbeat, stopHeartbeat, updateAppState } from '../services/heartbeat';
-import { getRoomEntities, getEntityIdsForAreaIds } from '../utils/roomHelpers';
+import { getRoomEntities, getEntityIdsForAreaIds, isShownToLayUser, explicitVisibilityRows } from '../utils/roomHelpers';
 import { isClimatePoweredOn, collectRoomClimatesForModal } from '../utils/acPowerSwitch';
 import { isCoverUiOpen } from '../utils/coverWindows';
 import {
@@ -57,7 +58,7 @@ import {
     cachedRoomsForHome,
 } from '../utils/roomAreas';
 import { filterHomeLocks, readHomeAccessFromConfig } from '../utils/homeAccess';
-import { doorContactSensors, doorOpenScripts } from '../utils/haHouseDevices';
+import { doorContactSensors, doorOpenScripts, doorSensorVisible } from '../utils/haHouseDevices';
 import {
     loadDashboardSnapshot,
     saveDashboardSnapshot,
@@ -130,7 +131,6 @@ export default function DashboardV2Tablet() {
     const [userHomeCameras, setUserHomeCameras] = useState(null);
     const [selectedFrigateCamera, setSelectedFrigateCamera] = useState(null);
     const [showFrigateModal, setShowFrigateModal] = useState(false);
-    const [frigateInitialView, setFrigateInitialView] = useState('live'); // 'live' or 'history'
     const [showNetworkModal, setShowNetworkModal] = useState(false);
     const [allowedScreens, setAllowedScreens] = useState(null);
     const [appRole, setAppRole] = useState(null);
@@ -295,10 +295,8 @@ export default function DashboardV2Tablet() {
         }
     };
 
-    const handleFrigateCameraPress = (camera, mode = 'live') => {
-        console.log('[Dashboard] Camera pressed:', camera?.name, 'Mode:', mode);
+    const handleFrigateCameraPress = (camera) => {
         setSelectedFrigateCamera(camera);
-        setFrigateInitialView(mode);
         setShowFrigateModal(true);
     };
 
@@ -449,6 +447,7 @@ export default function DashboardV2Tablet() {
     useEffect(() => {
         if (!connectionConfig.loaded || !connectionConfig.adminUrl) return;
         registerForPushNotificationsAsync().catch(() => {});
+        startSceneWidgetSync();
     }, [connectionConfig.loaded, connectionConfig.adminUrl, userId]);
 
     useEffect(() => {
@@ -491,6 +490,7 @@ export default function DashboardV2Tablet() {
     const [mediaMappings, setMediaMappings] = useState(() => bootValue('mediaMappings', []));
     const [allowedQuickScenes, setAllowedQuickScenes] = useState(() => bootValue('allowedQuickScenes', []));
     const [sensorMappings, setSensorMappings] = useState(() => bootValue('sensorMappings', []));
+    const [entityVisibility, setEntityVisibility] = useState([]);
     const [coverMappings, setCoverMappings] = useState(() => bootValue('coverMappings', []));
     const [coverWindows, setCoverWindows] = useState(() => bootValue('coverWindows', []));
     const [climateMappings, setClimateMappings] = useState(() => bootValue('climateMappings', []));
@@ -614,6 +614,31 @@ export default function DashboardV2Tablet() {
             }));
     }, [entities, allowedQuickScenes]);
 
+    const sceneWidgetSignature = useMemo(() => {
+        return entities
+            .filter((entity) => isWidgetControl(entity?.entity_id))
+            .map((entity) => `${entity.entity_id}|${entity.attributes?.friendly_name || ''}`)
+            .sort()
+            .join('||');
+    }, [entities]);
+
+    const sceneWidgetScenes = useMemo(() => {
+        return entities
+            .filter((entity) => isWidgetControl(entity?.entity_id))
+            .map((entity) => ({
+                entity_id: entity.entity_id,
+                name: entity.attributes?.friendly_name || entity.entity_id,
+            }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+        // sceneWidgetSignature is the stable key; entities is read from this render.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sceneWidgetSignature]);
+
+    useEffect(() => {
+        if (!connectionConfig.loaded) return;
+        syncSceneWidgetScenes(sceneWidgetScenes);
+    }, [connectionConfig.loaded, connectionConfig.url, connectionConfig.token, userId, sceneWidgetScenes]);
+
     useEffect(() => {
         fetchMappings();
         // Also re-run when the HA token or user changes: two accounts can share
@@ -635,6 +660,16 @@ export default function DashboardV2Tablet() {
                 .then((data) => {
                     if (!cancelled && data.success && Array.isArray(data.sensors)) {
                         setSensorMappings(data.sensors);
+                    }
+                })
+                .catch(() => {});
+            fetch(`${base}api/entities`, {
+                headers: { Authorization: `Bearer ${haToken}`, Accept: 'application/json' },
+            })
+                .then((res) => res.json())
+                .then((data) => {
+                    if (!cancelled && data.success && Array.isArray(data.entities)) {
+                        setEntityVisibility(explicitVisibilityRows(data.entities));
                     }
                 })
                 .catch(() => {});
@@ -1194,6 +1229,7 @@ export default function DashboardV2Tablet() {
                 coverWindows,
                 mediaMappings,
                 climateMappings,
+                entityVisibility,
                 haUrl: connectionConfig.url,
                 haToken: connectionConfig.token,
                 adminUrl: connectionConfig.adminUrl,
@@ -1282,6 +1318,7 @@ export default function DashboardV2Tablet() {
                 mediaMappings,
                 musicAssistantEntryIds,
                 climateMappings,
+                entityVisibility,
             );
 
             const activeLights = countActiveCountableLights(roomEntities.lights);
@@ -1372,6 +1409,7 @@ export default function DashboardV2Tablet() {
         mediaMappings,
         musicAssistantEntryIds,
         climateMappings,
+        entityVisibility,
         savedRoomOrder,
         appRole,
     ]);
@@ -1388,7 +1426,11 @@ export default function DashboardV2Tablet() {
     })();
     if (snapshotRef.current) snapshotRef.current.rooms = roomsWithCounts;
 
-    const doorSensors = useMemo(() => doorContactSensors(entities), [entities]);
+    const doorSensors = useMemo(() => doorContactSensors(entities).filter((entity) => {
+        const row = sensorMappings.find((item) => item.entity_id === entity.entity_id)
+            || entityVisibility.find((item) => item.entity_id === entity.entity_id);
+        return doorSensorVisible(row);
+    }), [entities, sensorMappings, entityVisibility]);
     const doorOpeners = useMemo(() => doorOpenScripts(entities), [entities]);
 
     const homeLocks = useMemo(() => {
@@ -1553,6 +1595,8 @@ export default function DashboardV2Tablet() {
                     <QuickScenes
                         scenes={quickScenesData}
                         onScenePress={handleScenePress}
+                        adminUrl={connectionConfig?.adminUrl}
+                        onScenesUpdated={(ids) => setAllowedQuickScenes(ids)}
                         columns={homeColumns}
                     />
 
@@ -1650,7 +1694,12 @@ export default function DashboardV2Tablet() {
                                         return (re.area_id === room.area_id || (re.device_id && areaDeviceIds.includes(re.device_id)))
                                             && re.entity_id.startsWith('sensor.')
                                             && !re.entity_id.includes('signal_strength')
-                                            && !re.entity_id.includes('battery');
+                                            && !re.entity_id.includes('battery')
+                                            && isShownToLayUser(
+                                                re.entity_id,
+                                                sensorMappings.find((item) => item.entity_id === re.entity_id)
+                                                    || entityVisibility.find((item) => item.entity_id === re.entity_id),
+                                            );
                                     })
                                     .map(re => {
                                         const entity = entities.find(e => e.entity_id === re.entity_id);
@@ -1666,7 +1715,12 @@ export default function DashboardV2Tablet() {
                                         const areaDevices = registryDevices.filter(d => d.area_id === room.area_id);
                                         const areaDeviceIds = areaDevices.map(d => d.id);
                                         return (re.area_id === room.area_id || (re.device_id && areaDeviceIds.includes(re.device_id)))
-                                            && re.entity_id.startsWith('binary_sensor.');
+                                            && re.entity_id.startsWith('binary_sensor.')
+                                            && isShownToLayUser(
+                                                re.entity_id,
+                                                sensorMappings.find((item) => item.entity_id === re.entity_id)
+                                                    || entityVisibility.find((item) => item.entity_id === re.entity_id),
+                                            );
                                     })
                                     .map(re => {
                                         const entity = entities.find(e => e.entity_id === re.entity_id);
@@ -1846,7 +1900,16 @@ export default function DashboardV2Tablet() {
         if (activeTab === 'cctv') {
             return (
                 <View style={{ flex: 1, marginTop: 60 }}>
-                    <Text style={[styles.sectionTitle, { paddingHorizontal: 20 }]}>Surveillance</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20 }}>
+                        <Text style={styles.sectionTitle}>Surveillance</Text>
+                        <TouchableOpacity
+                            onPress={() => router.push('/camera-watch-history')}
+                            style={{ width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.06)' }}
+                            activeOpacity={0.75}
+                        >
+                            <MaterialCommunityIcons name="history" size={18} color="rgba(255,255,255,0.85)" />
+                        </TouchableOpacity>
+                    </View>
                     {displayCameras.length === 0 ? (
                         <View style={{ paddingHorizontal: 20 }}>
                             <Text style={{ color: 'rgba(255,255,255,0.7)', fontSize: 16, marginTop: 8 }}>
@@ -1865,6 +1928,8 @@ export default function DashboardV2Tablet() {
                             active={activeTab === 'cctv' && !showFrigateModal}
                             scrollable
                             contentContainerStyle={[styles.content, isLandscape && sidebarPadding]}
+                            userId={userId}
+                            userName={userName}
                         />
                     )}
                 </View>
@@ -2015,6 +2080,7 @@ export default function DashboardV2Tablet() {
                     haToken={connectionConfig.token}
                     showPreferenceButton={showPreferenceButton}
                     sensorMappings={sensorMappings}
+                    visibilityRows={entityVisibility}
                     coverMappings={coverMappings}
                     coverWindows={coverWindows}
                     climateMappings={climateMappings}
@@ -2036,7 +2102,6 @@ export default function DashboardV2Tablet() {
                     visible={showFrigateModal}
                     camera={selectedFrigateCamera}
                     service={frigateService.current}
-                    initialView={frigateInitialView}
                     onClose={() => setShowFrigateModal(false)}
                     userId={userId}
                     userName={userName}

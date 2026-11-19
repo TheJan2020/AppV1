@@ -40,5 +40,17 @@ public class ExpoIntercomCallModule: Module {
     Function("endCall") { (reason: String) in
       IntercomCallManager.shared.endCall(named: reason)
     }
+
+    Function("prepareBridgeAudio") { (url: String) in
+      IntercomBridgeAudio.shared.prepare(url: url)
+    }
+
+    Function("startBridgeAudio") { (url: String) in
+      IntercomBridgeAudio.shared.start(url: url)
+    }
+
+    Function("stopBridgeAudio") { () in
+      IntercomBridgeAudio.shared.stop()
+    }
   }
 }

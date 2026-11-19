@@ -11,6 +11,7 @@ import { Colors } from '../constants/Colors';
 
 const MIN_SPLASH_MS = 2000;
 const INTERCOM_SPLASH_MS = 400;
+let openedFromIntercom = false;
 
 async function readSplashSession() {
     const [isLoggedIn, activeProfileId, profiles, userJson, mirror] = await Promise.all([
@@ -65,6 +66,7 @@ export default function Splash() {
                         nativePending = !!require('../modules/expo-intercom-call').default.hasPending();
                     } catch { /* Expo Go / old binary */ }
                     if (nativePending || last?.notification?.request?.content?.data?.type === 'intercom') {
+                        openedFromIntercom = true;
                         ms = INTERCOM_SPLASH_MS;
                     }
                 }
@@ -108,7 +110,7 @@ export default function Splash() {
                         await sleep(400);
                         continue;
                     }
-                    if (activeAt && now - activeAt < 2000) {
+                    if (activeAt && now - activeAt < (openedFromIntercom ? 250 : 2000)) {
                         await sleep(300);
                         continue;
                     }

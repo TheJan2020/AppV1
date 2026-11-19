@@ -81,12 +81,18 @@ export async function fetchLiveWatchers(adminUrl) {
     }
 }
 
-export async function fetchCameraWatchHistory(adminUrl, camera) {
+// Default to a real 3-month (90 day) history window — the server also caps
+// at 90 days by default, this just needs to match so the "3 months" the UI
+// promises is actually what gets requested.
+export async function fetchCameraWatchHistory(adminUrl, camera, { days = 90, limit = 300 } = {}) {
     if (!adminUrl) return [];
     const name = cameraWatchName(camera);
-    const qs = name ? `?camera=${encodeURIComponent(name)}&limit=30` : '?limit=30';
+    const params = new URLSearchParams();
+    if (name) params.set('camera', name);
+    params.set('days', String(days));
+    params.set('limit', String(limit));
     try {
-        const res = await authFetch(`${endpoint(adminUrl)}${qs}`, { timeoutMs: 8000 });
+        const res = await authFetch(`${endpoint(adminUrl)}?${params.toString()}`, { timeoutMs: 8000 });
         if (!res.ok) return [];
         const data = await res.json();
         return Array.isArray(data?.history) ? data.history : [];
@@ -94,3 +100,4 @@ export async function fetchCameraWatchHistory(adminUrl, camera) {
         return [];
     }
 }
+

@@ -10,6 +10,7 @@ import * as Haptics from 'expo-haptics';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { CF } from '../../utils/typography';
 import AuthedCameraImage from './AuthedCameraImage';
+import HaCameraView from './HaCameraView';
 import {
     adminToWsUrl,
     adminToSipWsUrl,
@@ -28,6 +29,7 @@ import IntercomCall from '../../modules/expo-intercom-call';
 import { getIntercomUnlockService } from '../../services/intercomHaBridge';
 import {
     releaseAudioPlayer,
+    releaseCallAudio,
     requestRecordingPermissionsAsync,
     routeCallAudioToSpeaker,
     startIntercomRingtone,
@@ -35,6 +37,28 @@ import {
 import { setIntercomLineStatus } from '../../services/intercomLineStatus';
 
 const KEEP_AWAKE = 'intercom-call';
+
+const RELEASE_PHONE_MEDIA = `(function(){
+  try { if (window.PW_RELEASE_MIC) window.PW_RELEASE_MIC(); } catch (e) {}
+  try { if (window.PW_SIP_HANGUP) window.PW_SIP_HANGUP(); } catch (e) {}
+  try {
+    var stream = window.PW_LOCAL;
+    if (stream && stream.getTracks) stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+    window.PW_LOCAL = null;
+    if (window.PW_MIC_NODE) { window.PW_MIC_NODE.onaudioprocess = null; window.PW_MIC_NODE.disconnect(); }
+    window.PW_MIC_NODE = null;
+    if (window.PW_AUDIO_WS) { window.PW_AUDIO_WS.onclose = null; window.PW_AUDIO_WS.close(); }
+    window.PW_AUDIO_WS = null;
+    if (window.PW_AUDIO_CTX && window.PW_AUDIO_CTX.close && window.PW_AUDIO_CTX.state !== 'closed') window.PW_AUDIO_CTX.close();
+    window.PW_AUDIO_CTX = null;
+  } catch (e) {}
+})()`;
+
+function officeAudioUrl(adminUrl, audioId) {
+    const clean = String(adminUrl || '').replace(/\/+$/, '');
+    if (!clean || !audioId) return '';
+    return `${clean.replace(/^https/i, 'wss').replace(/^http(?!s)/i, 'ws')}/ws/intercom-audio?id=${encodeURIComponent(audioId)}`;
+}
 
 function callSig(call) {
     if (!call) return '';
@@ -56,7 +80,6 @@ function IntercomCallModal({
     userId,
     userName,
     callService,
-    homeLocks = [],
     token,
 }) {
     const insets = useSafeAreaInsets();
@@ -73,6 +96,7 @@ function IntercomCallModal({
     const [holdSip, setHoldSip] = useState(false);
     const [officeAudioId, setOfficeAudioId] = useState('');
     const [intercomOn, setIntercomOn] = useState(false);
+    const [liveFailed, setLiveFailed] = useState(false);
     const wsRef = useRef(null);
     const webRef = useRef(null);
     const dismissedRef = useRef('');
@@ -91,6 +115,7 @@ function IntercomCallModal({
     const sipRegisteredRef = useRef(false);
     const sipAnsweringRef = useRef(false);
     const pendingAudioRef = useRef('');
+    const hearAudioRef = useRef(false);
     const holdSipRef = useRef(false);
     const officeKickRef = useRef(0);
     userIdRef.current = userId;
@@ -112,26 +137,56 @@ function IntercomCallModal({
         } catch { /* notifications module is optional in Expo Go */ }
     };
 
-    const kickOfficeTalk = (audioId) => {
+    const kickOfficeTalk = (audioId, hear = true) => {
         const id = String(audioId || '');
         if (!id) return;
+        if (hear) hearAudioRef.current = true;
+        const already = pendingAudioRef.current === id;
         pendingAudioRef.current = id;
         holdSipRef.current = true;
+        // iOS captures the mic in the app itself. The hidden page cannot
+        // use the microphone while the phone is locked, and a capture it
+        // starts during ringing stays silent after the call begins.
+        if (Platform.OS === 'ios') {
+            const url = officeAudioUrl(adminUrl, id);
+            // Connect while the door is still ringing. The mic stays off
+            // until the user answers, so audio is already up.
+            if (!hear) {
+                if (url) IntercomCall.prepareBridgeAudio(url);
+                return;
+            }
+            if (already && sipLiveRef.current) return;
+            if (url && IntercomCall.startBridgeAudio(url)) {
+                sipLiveRef.current = true;
+                setSipLive(true);
+                setSipStatus('Talk to the visitor');
+                return;
+            }
+        }
+        const literal = JSON.stringify(id);
+        const inject = () => {
+            const hearJs = hearAudioRef.current ? 'true' : 'false';
+            runSip(
+                `window.PW_HOLD_SIP=true;window.PW_AUDIO_ID=${literal};window.PW_AUDIO_HEAR=${hearJs};`
+                + 'var ws=window.PW_AUDIO_WS;'
+                + 'if(ws&&ws.readyState<2){if(window.PW_AUDIO_CTX&&window.PW_AUDIO_CTX.resume)window.PW_AUDIO_CTX.resume();}'
+                + 'else if(window.startOfficeTalk)window.startOfficeTalk(null,window.PW_AUDIO_ID)',
+            );
+        };
+        // The socket is already opening from the ring. Flip the mic and
+        // speaker on without starting another retry loop.
+        if (already && officeKickRef.current) {
+            inject();
+            return;
+        }
         const token = officeKickRef.current + 1;
         officeKickRef.current = token;
         const started = Date.now();
         const kick = () => {
             if (officeKickRef.current !== token) return;
             if (pendingAudioRef.current !== id) return;
-            if (sipLiveRef.current) return;
-            const literal = JSON.stringify(id);
-            runSip(
-                `window.PW_HOLD_SIP=true;window.PW_AUDIO_ID=${literal};`
-                + 'var ws=window.PW_AUDIO_WS;'
-                + 'if(ws&&ws.readyState<2){if(ws.readyState===1&&window.PW_AUDIO_CTX&&window.PW_AUDIO_CTX.resume)window.PW_AUDIO_CTX.resume();}'
-                + 'else if(window.startOfficeTalk)window.startOfficeTalk(null,window.PW_AUDIO_ID)',
-            );
-            if (Date.now() - started < 20000) setTimeout(kick, 400);
+            inject();
+            if (Date.now() - started < 20000) setTimeout(kick, 150);
         };
         kick();
     };
@@ -204,7 +259,6 @@ function IntercomCallModal({
 
     const unlockEntity = call?.unlockEntityId
         || listenSip?.unlockEntityId
-        || homeLocks.find((l) => l?.entity_id)?.entity_id
         || '';
 
     const snapshotUrl = useMemo(() => {
@@ -224,9 +278,25 @@ function IntercomCallModal({
         return '';
     }, [adminUrl, call?.cameraId, call?.cameraReady, call?.doorCamera, listenSip?.cameraId, listenSip?.cameraReady, listenSip?.doorCamera]);
 
+    const liveUrl = useMemo(() => {
+        if (!adminUrl) return '';
+        const door = !!(call?.doorCamera || listenSip?.doorCamera);
+        const cam = call?.cameraId || listenSip?.cameraId;
+        const ready = !!(call?.cameraReady || listenSip?.cameraReady);
+        if (!door && !cam && !ready) return '';
+        return `${adminUrl.replace(/\/+$/, '')}/api/intercom/live`;
+    }, [adminUrl, call?.cameraId, call?.cameraReady, call?.doorCamera, listenSip?.cameraId, listenSip?.cameraReady, listenSip?.doorCamera]);
+
+    useEffect(() => {
+        setLiveFailed(false);
+    }, [call?.callId, liveUrl]);
+
     const ingest = useCallback((payload) => {
         if (!payload) return;
-        if (!intercomOnRef.current && (payload.event === 'ringing' || payload.call?.status === 'ringing')) return;
+        if (!intercomOnRef.current && (payload.event === 'ringing' || payload.call?.status === 'ringing' || payload.call?.status === 'answered')) {
+            if (!payload.call?.callId) return;
+            intercomOnRef.current = true;
+        }
         const run = () => {
             const next = payload.call;
             if (next?.status === 'ringing' && dismissedRef.current && dismissedRef.current === next.callId) {
@@ -252,9 +322,21 @@ function IntercomCallModal({
                 return callSig(prev) === callSig(applied) ? prev : applied;
             });
             if (next?.sip) setSip(next.sip);
+            if ((next?.status === 'ringing' || next?.status === 'answered') && next?.audioId) {
+                const mine = next.status === 'answered'
+                    && userId
+                    && String(next.answeredByUserId || '') === String(userId);
+                if (next.status === 'ringing' || mine) {
+                    setHoldSip(true);
+                    setOfficeAudioId(next.audioId);
+                    kickOfficeTalk(next.audioId, !!mine);
+                }
+            }
             if (payload.event === 'ended') {
                 pendingAudioRef.current = '';
+                hearAudioRef.current = false;
                 officeKickRef.current += 1;
+                try { IntercomCall.stopBridgeAudio(); } catch { /* native audio is iOS only */ }
                 sipLiveRef.current = false;
                 IntercomCall.endCall();
                 setSip(null);
@@ -439,6 +521,15 @@ function IntercomCallModal({
         return () => deactivateKeepAwake(KEEP_AWAKE);
     }, [visible]);
 
+    const wasOnCall = useRef(false);
+    useEffect(() => {
+        if (wasOnCall.current && !visible) {
+            runSip(RELEASE_PHONE_MEDIA);
+            releaseCallAudio().catch(() => {});
+        }
+        wasOnCall.current = visible;
+    }, [visible]);
+
     useEffect(() => {
         if (!listenSip) return undefined;
         requestRecordingPermissionsAsync().catch(() => {});
@@ -479,17 +570,19 @@ function IntercomCallModal({
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
         }, 1800);
         if (!nativeIos) startWebRing();
-        runSip(`(function(){
-          window.PW_PENDING = true;
-          if (window.PW_EXPECT) window.PW_EXPECT();
-          try {
-            if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && !window.PW_LOCAL) {
-              navigator.mediaDevices.getUserMedia({ audio: true, video: false }).then(function (stream) {
-                window.PW_LOCAL = stream;
-              }).catch(function () {});
-            }
-          } catch (e) {}
-        })()`);
+        if (!nativeIos) {
+            runSip(`(function(){
+              window.PW_PENDING = true;
+              if (window.PW_EXPECT) window.PW_EXPECT();
+              try {
+                if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && !window.PW_LOCAL) {
+                  navigator.mediaDevices.getUserMedia({ audio: true, video: false }).then(function (stream) {
+                    window.PW_LOCAL = stream;
+                  }).catch(function () {});
+                }
+              } catch (e) {}
+            })()`);
+        }
         if (!nativeIos) {
             startIntercomRingtone().then((p) => {
                 if (cancelled) {
@@ -512,19 +605,6 @@ function IntercomCallModal({
         };
     }, [ringing, call?.callId, call?.label]);
 
-    const dismissSystemCallAfterOpen = () => {
-        const close = () => IntercomCall.endCall('answered');
-        if (AppState.currentState === 'active') {
-            setTimeout(close, 1200);
-            return;
-        }
-        const sub = AppState.addEventListener('change', (state) => {
-            if (state !== 'active') return;
-            sub.remove();
-            setTimeout(close, 1200);
-        });
-    };
-
     const handleAnswer = async (fromCall) => {
         const active = fromCall || callRef.current;
         if (!active || busy) return;
@@ -533,15 +613,19 @@ function IntercomCallModal({
         sipAnsweringRef.current = true;
         setSipStatus('Joining the door line…');
         stopAllRinging();
-        dismissSystemCallAfterOpen();
         dismissIntercomNotifications();
-        await Promise.race([
-            routeCallAudioToSpeaker().catch(() => {}),
-            new Promise((resolve) => setTimeout(resolve, 400)),
-        ]);
+        if (Platform.OS !== 'ios') routeCallAudioToSpeaker().catch(() => {});
         const bridging = holdSipRef.current || holdSip;
         if (!bridging) runSip('if (window.PW_ANSWER) window.PW_ANSWER();');
         let joinedBridge = false;
+        const earlyId = String(active?.audioId || pendingAudioRef.current || '');
+        if (earlyId) {
+            holdSipRef.current = true;
+            setHoldSip(true);
+            setOfficeAudioId(earlyId);
+            setSipStatus('Connecting to the door…');
+            kickOfficeTalk(earlyId, true);
+        }
         try {
             let result = await answerIntercomCall(adminUrl, { userId, username: userName });
             if (!result?.call?.audioId && (bridging || result?.already)) {
@@ -567,7 +651,7 @@ function IntercomCallModal({
                         if (sipLiveRef.current || sipIncomingRef.current) return;
                         callDoorAfterRelease();
                     };
-                    setTimeout(kick, sipRegisteredRef.current ? 400 : 1600);
+                    setTimeout(kick, sipRegisteredRef.current ? 80 : 300);
                 } else if (!sipIncomingRef.current && !sipLiveRef.current) {
                     setSipStatus('Connecting to the door…');
                 }
@@ -582,6 +666,13 @@ function IntercomCallModal({
                     },
                 });
             } else {
+                if (earlyId) {
+                    pendingAudioRef.current = '';
+                    hearAudioRef.current = false;
+                    officeKickRef.current += 1;
+                    try { IntercomCall.stopBridgeAudio(); } catch { /* native audio is iOS only */ }
+                    runSip('window.PW_AUDIO_ID="";window.PW_AUDIO_HEAR=false;window.PW_HOLD_SIP=false;');
+                }
                 setNotice(result.error || 'Could not answer');
                 if (result.call) ingest({ event: result.call.status, call: result.call });
             }
@@ -598,13 +689,15 @@ function IntercomCallModal({
     const handleDecline = async () => {
         dismissedRef.current = callRef.current?.callId || '';
         pendingAudioRef.current = '';
+        hearAudioRef.current = false;
         setOfficeAudioId('');
         setHoldSip(false);
         sipIncomingRef.current = false;
         sipCallbackTriedRef.current = false;
         sipAnsweringRef.current = false;
         stopAllRinging();
-        runSip('window.PW_AUDIO_ID=""; window.PW_HOLD_SIP=false; window.PW_SIP_HANGUP && window.PW_SIP_HANGUP(); if (!window.PW_UA_OK && window.PW_SIP_READY) window.PW_SIP_READY()');
+        try { IntercomCall.stopBridgeAudio(); } catch { /* native audio is iOS only */ }
+        runSip('window.PW_AUDIO_ID=""; window.PW_AUDIO_HEAR=false; window.PW_HOLD_SIP=false; window.PW_SIP_HANGUP && window.PW_SIP_HANGUP(); if (!window.PW_UA_OK && window.PW_SIP_READY) window.PW_SIP_READY()');
         IntercomCall.endCall('declined');
         dismissIntercomNotifications();
         setCall(null);
@@ -617,13 +710,15 @@ function IntercomCallModal({
     const handleHangup = async () => {
         setBusy(true);
         pendingAudioRef.current = '';
+        hearAudioRef.current = false;
         setOfficeAudioId('');
         setHoldSip(false);
         sipIncomingRef.current = false;
         sipCallbackTriedRef.current = false;
         sipAnsweringRef.current = false;
         stopAllRinging();
-        runSip('window.PW_AUDIO_ID=""; window.PW_HOLD_SIP=false; window.PW_SIP_HANGUP && window.PW_SIP_HANGUP(); if (!window.PW_UA_OK && window.PW_SIP_READY) window.PW_SIP_READY()');
+        try { IntercomCall.stopBridgeAudio(); } catch { /* native audio is iOS only */ }
+        runSip('window.PW_AUDIO_ID=""; window.PW_AUDIO_HEAR=false; window.PW_HOLD_SIP=false; window.PW_SIP_HANGUP && window.PW_SIP_HANGUP(); if (!window.PW_UA_OK && window.PW_SIP_READY) window.PW_SIP_READY()');
         IntercomCall.endCall();
         dismissIntercomNotifications();
         setCall(null);
@@ -668,21 +763,37 @@ function IntercomCallModal({
             await handleAnswerRef.current(active);
         };
 
-        const pending = IntercomCall.consumePending();
-        if (pending?.action === 'answer') {
-            answerFromNative(pending);
-        } else if (pending?.action === 'decline') {
-            handleDeclineRef.current();
-        } else if (pending?.action === 'incoming' && pending.callId) {
-            ingestRef.current({
-                event: 'ringing',
-                call: {
-                    callId: pending.callId,
-                    status: 'ringing',
-                    label: pending.label || 'Front door',
-                },
-            });
-        }
+        // Reads whatever CallKit stashed in native UserDefaults (answer/decline/
+        // incoming) and applies it. Called at mount AND every time the app comes
+        // back to the foreground — a CXAnswerCallAction can be fulfilled by iOS
+        // a little before the JS bridge/this listener is actually ready to
+        // receive the live "onAnswer" event, which otherwise strands the call
+        // on the ringing screen until the user taps Answer by hand.
+        const checkPending = () => {
+            const pending = IntercomCall.consumePending();
+            if (pending?.action === 'answer') {
+                answerFromNative(pending);
+            } else if (pending?.action === 'decline') {
+                handleDeclineRef.current();
+            } else if (pending?.action === 'incoming' && pending.callId) {
+                ingestRef.current({
+                    event: 'ringing',
+                    call: {
+                        callId: pending.callId,
+                        status: 'ringing',
+                        label: pending.label || 'Front door',
+                    },
+                });
+            }
+        };
+
+        checkPending();
+        // Catch the race where CallKit writes "pending" and fires "onAnswer"
+        // in the split second before this effect/listener is attached.
+        const settleTimers = [300, 1000, 2500].map((ms) => setTimeout(checkPending, ms));
+        const appStateSub = AppState.addEventListener('change', (state) => {
+            if (state === 'active') checkPending();
+        });
 
         const subs = [
             IntercomCall.addListener('onAnswer', answerFromNative),
@@ -700,6 +811,8 @@ function IntercomCallModal({
             }),
         ];
         return () => {
+            settleTimers.forEach(clearTimeout);
+            appStateSub.remove();
             subs.forEach((sub) => {
                 try { sub?.remove?.(); } catch { /* ignore */ }
             });
@@ -847,9 +960,11 @@ function IntercomCallModal({
                 else if (t.startsWith('no-session')) setSipStatus('No SIP call yet — waiting for the door…');
                 else if (t === 'bridge-answer') setSipStatus('Connecting through the office…');
                 else if (t === 'bridge-open') {
-                    sipLiveRef.current = true;
-                    setSipLive(true);
-                    setSipStatus('Talk to the visitor');
+                    if (callStatusRef.current === 'answered' || hearAudioRef.current) {
+                        sipLiveRef.current = true;
+                        setSipLive(true);
+                        setSipStatus('Talk to the visitor');
+                    }
                 }
                 else if (t === 'bridge-socket' || t === 'bridge-closed') {
                     if (t === 'bridge-closed' && pendingAudioRef.current) {
@@ -894,9 +1009,10 @@ function IntercomCallModal({
                 const cause = String(msg.cause || '');
                 if (cause === 'bye' && pendingAudioRef.current) return;
                 pendingAudioRef.current = '';
+                hearAudioRef.current = false;
                 setOfficeAudioId('');
                 setHoldSip(false);
-                runSip('window.PW_AUDIO_ID=""; window.PW_HOLD_SIP=false; if (!window.PW_UA_OK && window.PW_SIP_READY) window.PW_SIP_READY()');
+                runSip('window.PW_AUDIO_ID=""; window.PW_AUDIO_HEAR=false; window.PW_HOLD_SIP=false; if (!window.PW_UA_OK && window.PW_SIP_READY) window.PW_SIP_READY()');
                 sipIncomingRef.current = false;
                 sipCallbackTriedRef.current = false;
                 sipAnsweringRef.current = false;
@@ -935,7 +1051,7 @@ function IntercomCallModal({
                 const audioId = pendingAudioRef.current;
                 const bridging = !!(audioId || holdSipRef.current);
                 const audioLine = audioId
-                    ? `window.PW_HOLD_SIP=true;window.PW_AUDIO_ID=${JSON.stringify(audioId)};`
+                    ? `window.PW_HOLD_SIP=true;window.PW_AUDIO_ID=${JSON.stringify(audioId)};window.PW_AUDIO_HEAR=${hearAudioRef.current ? 'true' : 'false'};`
                     : (bridging ? 'window.PW_HOLD_SIP=true;' : '');
                 const pageInject = bridging
                     ? inject.replace(
@@ -1013,24 +1129,43 @@ function IntercomCallModal({
             ) : null}
 
             {visible ? (
-                <View style={styles.videoStage}>
-                    {snapshotUrl ? (
-                        <AuthedCameraImage
-                            uri={snapshotUrl}
-                            headers={token ? { Authorization: `Bearer ${token}` } : undefined}
-                            refreshMs={250}
-                            style={StyleSheet.absoluteFill}
-                        />
-                    ) : (
-                        <View style={styles.previewEmpty}>
-                            <Phone size={40} color="rgba(255,255,255,0.35)" />
-                        </View>
-                    )}
+                <View style={styles.videoWrap}>
+                    <View style={styles.videoStage}>
+                        {liveUrl && !liveFailed ? (
+                            <HaCameraView
+                                url={liveUrl}
+                                headers={token ? { Authorization: `Bearer ${token}` } : undefined}
+                                contentFit="cover"
+                                style={StyleSheet.absoluteFill}
+                                onFail={() => setLiveFailed(true)}
+                            />
+                        ) : snapshotUrl ? (
+                            <AuthedCameraImage
+                                uri={snapshotUrl}
+                                headers={token ? { Authorization: `Bearer ${token}` } : undefined}
+                                refreshMs={120}
+                                contentFit="cover"
+                                style={StyleSheet.absoluteFill}
+                            />
+                        ) : (
+                            <View style={styles.previewEmpty}>
+                                <Phone size={40} color="rgba(255,255,255,0.35)" />
+                            </View>
+                        )}
+                    </View>
                 </View>
             ) : null}
 
             {visible ? (
                 <View style={styles.actions}>
+                    {unlockEntity ? (
+                        <View style={styles.action}>
+                            <TouchableOpacity style={[styles.round, styles.unlock]} onPress={handleUnlock}>
+                                <LockOpen size={26} color="#fff" />
+                            </TouchableOpacity>
+                            <Text style={styles.roundLabel}>Open</Text>
+                        </View>
+                    ) : null}
                     {ringing ? (
                         <>
                             <View style={styles.action}>
@@ -1048,14 +1183,6 @@ function IntercomCallModal({
                         </>
                     ) : (
                         <>
-                            {unlockEntity ? (
-                                <View style={styles.action}>
-                                    <TouchableOpacity style={[styles.round, styles.unlock]} onPress={handleUnlock}>
-                                        <LockOpen size={26} color="#fff" />
-                                    </TouchableOpacity>
-                                    <Text style={styles.roundLabel}>Unlock</Text>
-                                </View>
-                            ) : null}
                             <View style={styles.action}>
                                 <TouchableOpacity style={[styles.round, styles.decline]} onPress={handleHangup} disabled={busy}>
                                     <PhoneOff size={28} color="#fff" />
@@ -1090,13 +1217,16 @@ const styles = StyleSheet.create({
         paddingBottom: 12,
         zIndex: 2,
     },
-    videoStage: {
+    videoWrap: {
         flex: 1,
-        marginHorizontal: 16,
-        borderRadius: 24,
-        overflow: 'hidden',
-        backgroundColor: '#000',
+        justifyContent: 'center',
         zIndex: 2,
+    },
+    videoStage: {
+        alignSelf: 'stretch',
+        aspectRatio: 16 / 9,
+        overflow: 'hidden',
+        backgroundColor: '#09091A',
     },
     sipHold: {
         position: 'absolute',

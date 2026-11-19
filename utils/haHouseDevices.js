@@ -46,6 +46,14 @@ export function doorContactSensors(entities = []) {
     ));
 }
 
+/** Door contacts stay on the locks sheet unless Ignore or Hide was saved. */
+export function doorSensorVisible(row) {
+    if (row?.ignored === 1 || row?.ignored === true || row?.ignored === '1') return false;
+    const flag = row?.showInApp;
+    if (flag === 0 || flag === false || flag === '0') return false;
+    return true;
+}
+
 /** Momentary door openers. This house uses a script instead of a lock entity. */
 export function doorOpenScripts(entities = []) {
     return entities.filter((entity) => {

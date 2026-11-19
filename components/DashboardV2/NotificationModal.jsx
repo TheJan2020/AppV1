@@ -1,36 +1,24 @@
-import React, { memo, useCallback, useEffect } from 'react';
+import React, { memo, useCallback, useEffect, useState } from 'react';
 import {
     View, Text, StyleSheet, Modal, TouchableOpacity,
     ScrollView, Pressable,
 } from 'react-native';
-import { X, Bell, Lock, Thermometer, Camera, Zap, DoorOpen, Shield, Sun } from 'lucide-react-native';
+import { X, Bell } from 'lucide-react-native';
 import { Heading } from '../../utils/typography';
 
-// ── Icon config per notification category ──────────────────────────────────
-const CATEGORY_CONFIG = {
-    lock:     { icon: Lock,        bg: '#6c2d99', color: '#fff' },
-    climate:  { icon: Thermometer, bg: '#1a7ab5', color: '#fff' },
-    camera:   { icon: Camera,      bg: '#1a8fa8', color: '#fff' },
-    scene:    { icon: Zap,         bg: '#b06a10', color: '#fff' },
-    door:     { icon: DoorOpen,    bg: '#a83232', color: '#fff' },
-    security: { icon: Shield,      bg: '#5c3d99', color: '#fff' },
-    light:    { icon: Sun,         bg: '#9a7010', color: '#fff' },
-    default:  { icon: Bell,        bg: '#3a3a5c', color: 'rgba(237,237,245,0.8)' },
+const LEVEL_COLOR = {
+    red: '#ff3b30',
+    yellow: '#ffcc00',
+    green: '#34c759',
 };
 
-function getCategory(notification) {
-    const cat = notification.category?.toLowerCase() || '';
-    if (cat in CATEGORY_CONFIG) return cat;
-    // Infer from title / body
-    const text = `${notification.title} ${notification.body}`.toLowerCase();
-    if (text.includes('lock') || text.includes('unlock') || text.includes('door lock')) return 'lock';
-    if (text.includes('ac') || text.includes('climate') || text.includes('temperature') || text.includes('°')) return 'climate';
-    if (text.includes('camera') || text.includes('motion') || text.includes('frigate')) return 'camera';
-    if (text.includes('scene') || text.includes('routine') || text.includes('automation')) return 'scene';
-    if (text.includes('door') || text.includes('window')) return 'door';
-    if (text.includes('alarm') || text.includes('security') || text.includes('arm') || text.includes('disarm')) return 'security';
-    if (text.includes('light') || text.includes('blind')) return 'light';
-    return 'default';
+function getLevel(notification) {
+    const level = String(notification.level || '').toLowerCase();
+    if (level === 'red' || level === 'yellow' || level === 'green') return level;
+    const cat = String(notification.category || '').toLowerCase();
+    if (cat === 'security' || cat === 'intrusion') return 'red';
+    if (cat === 'garage' || cat === 'activity' || cat === 'energy') return 'green';
+    return 'yellow';
 }
 
 function formatTime(ts) {
@@ -53,32 +41,66 @@ function formatTime(ts) {
     return `${hh % 12 || 12}:${mm} ${ampm}`;
 }
 
-function NotificationItem({ item }) {
-    const cat = getCategory(item);
-    const cfg = CATEGORY_CONFIG[cat] || CATEGORY_CONFIG.default;
-    const IconComp = cfg.icon;
+const QUIET_FOR = [
+    { id: 'day', label: 'Day' },
+    { id: 'week', label: 'Week' },
+    { id: 'month', label: 'Month' },
+];
+
+export function QuietChoices({ entityId, onIgnore, compact = false }) {
+    const [picked, setPicked] = useState('');
+    const [busy, setBusy] = useState(false);
+    if (!entityId || !onIgnore) return null;
+    if (picked) {
+        const label = QUIET_FOR.find((item) => item.id === picked)?.label || 'Quiet';
+        return <Text style={styles.quietDone}>Quiet for a {label.toLowerCase()}</Text>;
+    }
+    return (
+        <View style={[styles.quietRow, compact && styles.quietRowCompact]}>
+            <Text style={styles.quietLabel}>Quiet</Text>
+            {QUIET_FOR.map((item) => (
+                <TouchableOpacity
+                    key={item.id}
+                    style={styles.quietChip}
+                    disabled={busy}
+                    onPress={async () => {
+                        setBusy(true);
+                        try {
+                            const ok = await onIgnore(entityId, item.id);
+                            if (ok !== false) setPicked(item.id);
+                        } finally {
+                            setBusy(false);
+                        }
+                    }}
+                >
+                    <Text style={styles.quietChipText}>{item.label}</Text>
+                </TouchableOpacity>
+            ))}
+        </View>
+    );
+}
+
+function NotificationItem({ item, onIgnore }) {
+    const level = getLevel(item);
+    const color = LEVEL_COLOR[level];
 
     return (
         <View style={styles.item}>
-            {/* Icon orb */}
-            <View style={[styles.iconOrb, { backgroundColor: cfg.bg }]}>
-                <IconComp size={18} color={cfg.color} />
-            </View>
+            <View style={[styles.levelDot, { backgroundColor: color }]} />
 
-            {/* Text */}
             <View style={styles.itemText}>
                 <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
                 <Text style={styles.itemBody} numberOfLines={2}>{item.body}</Text>
                 <Text style={styles.itemTime}>{formatTime(item.timestamp)}</Text>
+                <QuietChoices entityId={item.entity_id} onIgnore={onIgnore} />
             </View>
 
-            {/* Unread dot */}
             {item.unread && <View style={styles.unreadDot} />}
         </View>
     );
 }
 
-function NotificationModal({ visible, notifications = [], onClose, onClearAll, onOpen }) {
+function NotificationModal({ visible, notifications = [], onClose, onClearAll, onOpen, onIgnore }) {
     const handleClearAll = useCallback(() => {
         if (onClearAll) onClearAll();
     }, [onClearAll]);
@@ -130,7 +152,7 @@ function NotificationModal({ visible, notifications = [], onClose, onClearAll, o
                         >
                             {notifications.map((n, idx) => (
                                 <React.Fragment key={n.id || idx}>
-                                    <NotificationItem item={n} />
+                                    <NotificationItem item={n} onIgnore={onIgnore} />
                                     {idx < notifications.length - 1 && <View style={styles.separator} />}
                                 </React.Fragment>
                             ))}
@@ -212,6 +234,13 @@ const styles = StyleSheet.create({
         paddingVertical: 13,
         gap: 13,
     },
+    levelDot: {
+        width: 14,
+        height: 14,
+        borderRadius: 7,
+        marginTop: 3,
+        flexShrink: 0,
+    },
     iconOrb: {
         width: 42,
         height: 42,
@@ -240,6 +269,37 @@ const styles = StyleSheet.create({
         color: 'rgba(237,237,245,0.28)',
         marginTop: 1,
     },
+    quietRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginTop: 8,
+    },
+    quietRowCompact: {
+        justifyContent: 'center',
+        marginTop: 16,
+    },
+    quietLabel: {
+        fontSize: 11,
+        color: 'rgba(237,237,245,0.45)',
+        marginRight: 2,
+    },
+    quietChip: {
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 999,
+        backgroundColor: 'rgba(255,255,255,0.08)',
+    },
+    quietChipText: {
+        fontSize: 12,
+        fontWeight: '600',
+        color: '#ededf5',
+    },
+    quietDone: {
+        marginTop: 8,
+        fontSize: 12,
+        color: '#ffcc00',
+    },
     unreadDot: {
         width: 7,
         height: 7,
@@ -251,7 +311,7 @@ const styles = StyleSheet.create({
     separator: {
         height: StyleSheet.hairlineWidth,
         backgroundColor: 'rgba(255,255,255,0.07)',
-        marginLeft: 55,   // aligns with text, skips icon column
+        marginLeft: 27,   // aligns with text, skips the level dot
     },
     // ── Empty ──
     empty: {

@@ -5,6 +5,7 @@ import ButlerVoiceModal from '../components/DashboardV2/ButlerVoiceModal';
 import { setIntercomUnlockService } from '../services/intercomHaBridge';
 import { canOpenButlerCall, requestButlerMicPermission, runButlerBackgroundSetup } from '../services/butler/openButlerCall';
 import { registerForPushNotificationsAsync } from '../services/notifications';
+import { startSceneWidgetSync, syncSceneWidgetScenes, isWidgetControl } from '../services/sceneWidget';
 import { getButlerBackendUrl } from '../utils/butlerBackend';
 import { fetchEnrichedLightMappings } from '../utils/lightMappingsClient';
 import { CF } from '../utils/typography';
@@ -46,7 +47,8 @@ import BrainView from '../components/DashboardV2/BrainView';
 import { FrigateService } from '../services/frigate';
 import * as SecureStore from 'expo-secure-store';
 import { startHeartbeat, stopHeartbeat, updateAppState } from '../services/heartbeat';
-import { getRoomEntities, getEntityIdsForAreaIds } from '../utils/roomHelpers';
+import { getRoomEntities, getEntityIdsForAreaIds, explicitVisibilityRows } from '../utils/roomHelpers';
+import { haEntityDisplayName } from '../utils/haEntityName';
 import { isClimatePoweredOn, collectRoomClimatesForModal } from '../utils/acPowerSwitch';
 import { isCoverUiOpen } from '../utils/coverWindows';
 import {
@@ -60,7 +62,7 @@ import {
     cachedRoomsForHome,
 } from '../utils/roomAreas';
 import { filterHomeLocks, readHomeAccessFromConfig } from '../utils/homeAccess';
-import { doorContactSensors, doorOpenScripts } from '../utils/haHouseDevices';
+import { doorContactSensors, doorOpenScripts, doorSensorVisible } from '../utils/haHouseDevices';
 import {
     fetchAppRole,
     fetchRoleCameras,
@@ -184,7 +186,6 @@ export default function DashboardV2() {
     const [enableCamerasError, setEnableCamerasError] = useState('');
     const [selectedFrigateCamera, setSelectedFrigateCamera] = useState(null);
     const [showFrigateModal, setShowFrigateModal] = useState(false);
-    const [frigateInitialView, setFrigateInitialView] = useState('live'); // 'live' or 'history'
     const [showNetworkModal, setShowNetworkModal] = useState(false);
     const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
     const [showActiveUsers, setShowActiveUsers] = useState(false);
@@ -374,10 +375,8 @@ export default function DashboardV2() {
         }
     };
 
-    const handleFrigateCameraPress = useCallback((camera, mode = 'live') => {
-        console.log('[Dashboard] Camera pressed:', camera?.name, 'Mode:', mode);
+    const handleFrigateCameraPress = useCallback((camera) => {
         setSelectedFrigateCamera(camera);
-        setFrigateInitialView(mode);
         setShowFrigateModal(true);
     }, []);
 
@@ -499,6 +498,7 @@ export default function DashboardV2() {
     const [mediaMappings, setMediaMappings] = useState(() => bootValue('mediaMappings', []));
     const [allowedQuickScenes, setAllowedQuickScenes] = useState(() => bootValue('allowedQuickScenes', []));
     const [sensorMappings, setSensorMappings] = useState(() => bootValue('sensorMappings', []));
+    const [entityVisibility, setEntityVisibility] = useState([]);
     const [coverMappings, setCoverMappings] = useState(() => bootValue('coverMappings', []));
     const [coverWindows, setCoverWindows] = useState(() => bootValue('coverWindows', []));
     const [climateMappings, setClimateMappings] = useState(() => bootValue('climateMappings', []));
@@ -881,108 +881,6 @@ export default function DashboardV2() {
                     if (!newState) return; // Ignore deletions or null states
 
                     const entityId = newState.entity_id;
-                    const newVal   = newState.state;
-                    const oldVal   = oldState?.state;
-                    const attrs    = newState.attributes || {};
-                    const name     = attrs.friendly_name || entityId.replace(/_/g, ' ');
-                    const domain   = entityId.split('.')[0];
-
-                    // ── Notification from socket event (real-time, has old→new) ──
-                    // Rule:
-                    //   1. Entity must be in MonitoredEntity table (monitoredEntitiesRef)
-                    //   2. Entity must NOT be ignored (ignoredEntitiesRef)
-                    //   3. State must have actually changed
-                    //   4. Skip unavailable transitions (device reconnect noise)
-                    const isMonitored = monitoredEntitiesRef.current.has(entityId);
-                    const isIgnored   = ignoredEntitiesRef.current.has(entityId);
-
-                    // ── Lock / garage / lock-sensor notifications ────────────────
-                    // These are handled exclusively by the backend ha-notifier.js,
-                    // which reads locks_armed from config.json and sends push to ALL
-                    // registered devices. The app never fires these locally so that
-                    // arm/disarm set on one device takes effect for every device.
-                    //
-                    // All other domain notifications (lights, climate, sensors, etc.)
-                    // are handled below through the isMonitored / isIgnored path.
-
-                    if (isMonitored && !isIgnored &&
-                        newVal !== oldVal &&
-                        newVal !== 'unavailable' && oldVal !== 'unavailable') {
-
-                        // Format a nice message — no domain filtering, just presentation
-                        let notifTitle = `${name} → ${newVal}`;
-                        let notifBody  = `Changed from ${oldVal} to ${newVal}`;
-                        let notifCat   = 'default';
-
-                        // ── Lock / garage-cover / lock-sensor — handled by backend only ──
-                        // The backend ha-notifier.js sends push to ALL devices based on
-                        // locks_armed in config.json. Never fire these locally.
-                        const isLockSensorHere = !!lockSensorMapRef.current[entityId];
-                        const isCoverGarage    = domain === 'cover' &&
-                            (attrs.device_class === 'garage');
-                        let skipNotif = false;
-
-                        if (domain === 'lock' || isCoverGarage || isLockSensorHere) {
-                            // backend-only — skip local notification
-                            skipNotif = true;
-                        } else if (domain === 'alarm_control_panel') {
-                            notifCat = 'security';
-                            const labelMap = {
-                                armed_away: 'Armed Away', armed_home: 'Armed Home',
-                                armed_night: 'Armed Night', disarmed: 'Disarmed',
-                                triggered: '🚨 TRIGGERED', pending: 'Pending', arming: 'Arming',
-                            };
-                            notifTitle = `Security: ${labelMap[newVal] || newVal}`;
-                            notifBody  = `Alarm: ${oldVal} → ${newVal}`;
-
-                        } else if (domain === 'cover') {
-                            notifCat   = 'door';
-                            notifTitle = newVal === 'open'   ? `${name} Opened`
-                                       : newVal === 'closed' ? `${name} Closed`
-                                       : `${name} → ${newVal}`;
-                            notifBody  = `Cover: ${oldVal} → ${newVal}`;
-
-                        } else if (domain === 'climate') {
-                            notifCat   = 'climate';
-                            notifTitle = `AC — ${name}`;
-                            notifBody  = newVal === 'off' ? 'Turned off' : `Set to ${newVal}`;
-
-                        } else if (domain === 'binary_sensor') {
-                            const dClass = attrs.device_class || '';
-                            if (['door', 'window', 'opening'].includes(dClass)) {
-                                notifCat   = 'door';
-                                const opened = newVal === 'on';
-                                notifTitle = `${name} ${opened ? 'Opened' : 'Closed'}`;
-                                notifBody  = `${dClass.charAt(0).toUpperCase() + dClass.slice(1)} is now ${opened ? 'open' : 'closed'}`;
-                            } else if (dClass === 'smoke') {
-                                notifCat   = 'security';
-                                notifTitle = `🔥 Smoke — ${name}`;
-                                notifBody  = newVal === 'on' ? 'Smoke detected!' : 'Smoke cleared';
-                            } else if (dClass === 'motion') {
-                                notifCat   = 'camera';
-                                notifTitle = `Motion — ${name}`;
-                                notifBody  = newVal === 'on' ? 'Movement detected' : 'Motion cleared';
-                            }
-
-                        } else if (domain === 'light') {
-                            notifCat   = 'light';
-                            notifTitle = `${name} ${newVal === 'on' ? 'On' : 'Off'}`;
-                            notifBody  = `Light turned ${newVal}`;
-
-                        } else if (domain === 'switch') {
-                            notifTitle = `${name} ${newVal === 'on' ? 'On' : 'Off'}`;
-                            notifBody  = `Switch turned ${newVal}`;
-
-                        } else if (domain === 'scene') {
-                            notifCat   = 'scene';
-                            notifTitle = `Scene: ${name}`;
-                            notifBody  = 'Scene activated';
-                        }
-
-                        if (!skipNotif) {
-                            pushNotification(notifTitle, notifBody, notifCat);
-                        }
-                    }
 
                     // Immediately apply entity state update — no batching delay
                     setEntities(prev => {
@@ -1156,7 +1054,7 @@ export default function DashboardV2() {
         clearAll:      clearAllNotifications,
         refresh:       refreshNotifications,
     } = useNotifications(connectionConfig.adminUrl, connectionConfig.token, {
-        enabled: showNotifications,
+        enabled: !!(connectionConfig.loaded && connectionConfig.adminUrl && connectionConfig.token),
     });
     const [showButlerCall, setShowButlerCall] = useState(false);
     // Alert modal shown when user taps a push notification
@@ -1235,6 +1133,7 @@ export default function DashboardV2() {
                     ignoredEntitiesRef.current = new Set(
                         data.entities.filter((e) => e.ignored).map((e) => e.entity_id),
                     );
+                    setEntityVisibility(explicitVisibilityRows(data.entities));
                 })
                 .catch(() => {});
         }, 4000);
@@ -1269,6 +1168,7 @@ export default function DashboardV2() {
                 if (data.success && Array.isArray(data.entities)) {
                     monitoredEntitiesRef.current = new Set(data.entities.map(e => e.entity_id));
                     ignoredEntitiesRef.current   = new Set(data.entities.filter(e => e.ignored).map(e => e.entity_id));
+                    setEntityVisibility(explicitVisibilityRows(data.entities));
                     console.log(`[Notifications] Refs refreshed — Monitored: ${monitoredEntitiesRef.current.size}, Ignored: ${ignoredEntitiesRef.current.size}`);
                 }
             })
@@ -1311,12 +1211,15 @@ export default function DashboardV2() {
             await fetch(configUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${connectionConfig.token}` },
-                body: JSON.stringify({ locks_armed: newArmed }),
+                body: JSON.stringify({
+                    locks_armed: newArmed,
+                    armed_by: String(userName || '').trim(),
+                }),
             });
         } catch (e) {
             console.warn('[LockArm] Failed to save to backend:', e.message);
         }
-    }, [connectionConfig]);
+    }, [connectionConfig, userName]);
 
     // Fast entity map for sensor overlays on camera cards
     const haEntityMap = useMemo(() => buildEntityMap(entities), [entities]);
@@ -1347,6 +1250,30 @@ export default function DashboardV2() {
         // OS notification here as well causes every alert to appear TWICE on
         // the device — once from the server push and once from this local call.
     }, [addNotification]);
+
+    const ignoreAlert = useCallback(async (entityId, span) => {
+        const adminUrl = connectionConfig.adminUrl;
+        if (!adminUrl || !entityId) return false;
+        const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
+        try {
+            const res = await fetch(`${base}api/monitor`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${connectionConfig.token}`,
+                },
+                body: JSON.stringify({ entity_id: entityId, ignoreFor: span }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success === false) throw new Error(data.error || 'Could not update');
+            const words = { day: 'a day', week: 'a week', month: 'a month' };
+            Alert.alert('Quiet', `No more alerts from this for ${words[span] || 'a while'}.`);
+            return true;
+        } catch (e) {
+            Alert.alert('Could not update', e?.message || 'Try again.');
+            return false;
+        }
+    }, [connectionConfig.adminUrl, connectionConfig.token]);
 
     const handleVoiceAssistantPress = useCallback(async () => {
         const gate = canOpenButlerCall();
@@ -1603,10 +1530,36 @@ export default function DashboardV2() {
         refreshAppRole();
     }, [refreshAppRole]);
 
+    const sceneWidgetSignature = useMemo(() => {
+        return entities
+            .filter((entity) => isWidgetControl(entity?.entity_id))
+            .map((entity) => `${entity.entity_id}|${entity.attributes?.friendly_name || ''}`)
+            .sort()
+            .join('||');
+    }, [entities]);
+
+    const sceneWidgetScenes = useMemo(() => {
+        return entities
+            .filter((entity) => isWidgetControl(entity?.entity_id))
+            .map((entity) => ({
+                entity_id: entity.entity_id,
+                name: entity.attributes?.friendly_name || entity.entity_id,
+            }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+        // sceneWidgetSignature is the stable key; entities is read from this render.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sceneWidgetSignature]);
+
     useEffect(() => {
         if (!connectionConfig.loaded || !connectionConfig.adminUrl) return;
         registerForPushNotificationsAsync().catch(() => {});
+        startSceneWidgetSync();
     }, [connectionConfig.loaded, connectionConfig.adminUrl, userId]);
+
+    useEffect(() => {
+        if (!connectionConfig.loaded) return;
+        syncSceneWidgetScenes(sceneWidgetScenes);
+    }, [connectionConfig.loaded, connectionConfig.url, connectionConfig.token, userId, sceneWidgetScenes]);
 
     const reloadCameras = useCallback(() => {
         if (!connectionConfig.loaded || !connectionConfig.adminUrl) {
@@ -1883,6 +1836,7 @@ export default function DashboardV2() {
                 coverWindows,
                 mediaMappings,
                 climateMappings,
+                entityVisibility,
                 haUrl: connectionConfig.url,
                 haToken: connectionConfig.token,
                 adminUrl: connectionConfig.adminUrl,
@@ -1914,6 +1868,7 @@ export default function DashboardV2() {
         coverWindows,
         mediaMappings,
         climateMappings,
+        entityVisibility,
         connectionConfig.url,
         connectionConfig.token,
         connectionConfig.adminUrl,
@@ -2005,6 +1960,7 @@ export default function DashboardV2() {
                 mediaMappings,
                 musicAssistantEntryIds,
                 climateMappings,
+                entityVisibility,
             );
 
             const activeLights = countActiveCountableLights(roomEntities.lights);
@@ -2096,6 +2052,7 @@ export default function DashboardV2() {
         musicAssistantEntryIds,
         savedRoomOrder,
         climateMappings,
+        entityVisibility,
         appRole,
     ]);
     const roomsWithCounts = (() => {
@@ -2227,7 +2184,11 @@ export default function DashboardV2() {
         [roomsWithCounts, registryAreas, availableFloors, selectedFloor]
     );
 
-    const doorSensors = useMemo(() => doorContactSensors(entities), [entities]);
+    const doorSensors = useMemo(() => doorContactSensors(entities).filter((entity) => {
+        const row = sensorMappings.find((item) => item.entity_id === entity.entity_id)
+            || entityVisibility.find((item) => item.entity_id === entity.entity_id);
+        return doorSensorVisible(row);
+    }), [entities, sensorMappings, entityVisibility]);
     const doorOpeners = useMemo(() => doorOpenScripts(entities), [entities]);
 
     const homeLocks = useMemo(() => filterHomeLocks(entities, {
@@ -2261,20 +2222,30 @@ export default function DashboardV2() {
                 } else {
                     isOpen = stateObj.state === 'open' || stateObj.state === 'opening';
                 }
+                const reg = registryEntities.find((row) => row.entity_id === m.entity_id);
+                const device = reg?.device_id
+                    ? registryDevices.find((row) => row.id === reg.device_id)
+                    : null;
                 return {
                     entity_id: m.entity_id,
                     coverType: m.coverType,
-                    name: stateObj.attributes?.friendly_name || m.entity_id,
+                    name: haEntityDisplayName({
+                        entityId: m.entity_id,
+                        state: stateObj,
+                        registryEntity: reg,
+                        device,
+                    }),
                     state: stateObj.state,
                     position,
                     isOpen,
                     isOpening: stateObj.state === 'opening',
                     isClosing: stateObj.state === 'closing',
                     garageDurationMs: m.garageDuration ? m.garageDuration * 1000 : 20000,
+                    garageOpenStyle: m.garageOpenStyle === 'middle' ? 'middle' : 'up',
                 };
             })
             .filter(Boolean);
-    }, [coverMappings, entities, selectedCoverIds]);
+    }, [coverMappings, entities, selectedCoverIds, registryEntities, registryDevices]);
 
     if (!bootReady) {
         return (
@@ -2303,6 +2274,7 @@ export default function DashboardV2() {
                 onClose={() => setShowNotifications(false)}
                 onClearAll={handleClearNotifications}
                 onOpen={refreshNotifications}
+                onIgnore={ignoreAlert}
             />
 
             {showButlerCall ? (
@@ -2320,7 +2292,10 @@ export default function DashboardV2() {
                 title={alertNotif?.title}
                 body={alertNotif?.body}
                 category={alertNotif?.category}
+                level={alertNotif?.level || alertNotif?.data?.level}
                 timestamp={alertNotif?.timestamp}
+                entityId={alertNotif?.entityId || alertNotif?.data?.entity_id || ''}
+                onIgnore={ignoreAlert}
                 onDismiss={() => setAlertNotif(null)}
                 onViewAll={() => { setAlertNotif(null); setShowNotifications(true); }}
             />
@@ -2429,7 +2404,7 @@ export default function DashboardV2() {
                         scenes={quickScenesData}
                         onScenePress={handleScenePress}
                         adminUrl={connectionConfig?.adminUrl}
-                        onScenesUpdated={(ids) => setAllowedQuickScenes(ids)}
+                        onScenesUpdated={(ids) => { setAllowedQuickScenes(ids); }}
                         columns={homeColumns}
                     />
 
@@ -2602,6 +2577,13 @@ export default function DashboardV2() {
                     <View style={{ flex: 1, marginTop: 60, paddingHorizontal: 20 }}>
                         <View style={[styles.cctvToggleRow, { paddingHorizontal: 0 }]}>
                             <Text style={styles.cctvSectionTitle}>Surveillance</Text>
+                            <TouchableOpacity
+                                style={styles.hideCamerasBtn}
+                                onPress={() => router.push('/camera-watch-history')}
+                                activeOpacity={0.75}
+                            >
+                                <MaterialCommunityIcons name="history" size={16} color="rgba(255,255,255,0.85)" />
+                            </TouchableOpacity>
                             {isHaOwner && (
                                 <TouchableOpacity
                                     style={styles.hideCamerasBtn}
@@ -2647,6 +2629,13 @@ export default function DashboardV2() {
                                         </Text>
                                     </TouchableOpacity>
                                 </View>
+                                <TouchableOpacity
+                                    style={styles.hideCamerasBtn}
+                                    onPress={() => router.push('/camera-watch-history')}
+                                    activeOpacity={0.75}
+                                >
+                                    <MaterialCommunityIcons name="history" size={16} color="rgba(255,255,255,0.85)" />
+                                </TouchableOpacity>
                                 {isHaOwner && (
                                     <TouchableOpacity
                                         style={styles.hideCamerasBtn}
@@ -2675,6 +2664,8 @@ export default function DashboardV2() {
                                 active={activeTab === 'cctv' && cctvView === 'cameras' && !showFrigateModal}
                                 scrollable
                                 contentContainerStyle={[styles.content, isLandscape && sidebarPadding]}
+                                userId={userId}
+                                userName={userName}
                             />
                         </View>
                         {activeTab === 'cctv' && cctvView === 'events' ? (
@@ -2821,6 +2812,7 @@ export default function DashboardV2() {
                     haToken={connectionConfig.token}
                     showPreferenceButton={showPreferenceButton}
                     sensorMappings={sensorMappings}
+                    visibilityRows={entityVisibility}
                     coverMappings={coverMappings}
                     coverWindows={coverWindows}
                     musicAssistantEntryIds={musicAssistantEntryIds}
@@ -2843,7 +2835,6 @@ export default function DashboardV2() {
                     visible={showFrigateModal}
                     camera={selectedFrigateCamera}
                     service={frigateService.current}
-                    initialView={frigateInitialView}
                     onClose={() => setShowFrigateModal(false)}
                     cameraSensors={badgeConfig?.camera_sensors || {}}
                     haEntities={entities}

@@ -1,13 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Platform, View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { WebView } from 'react-native-webview';
-import { Eye } from 'lucide-react-native';
+import { Users } from 'lucide-react-native';
 import { formatCameraName } from '../../utils/formatDisplayName';
 import CameraSensorOverlay, { resolveSensorIds } from './CameraSensorOverlay';
 import { cameraUsesHaFeed } from '../../services/appRole';
 import AuthedCameraImage from './AuthedCameraImage';
 import HaCameraView from './HaCameraView';
-import { cameraWatchName, fetchLiveWatchers } from '../../services/cameraWatch';
+import { cameraWatchName, endCameraWatch, fetchLiveWatchers, pulseCameraWatch } from '../../services/cameraWatch';
 
 const SNAPSHOT_MS = 450;
 
@@ -61,7 +61,6 @@ const CameraPreview = memo(function CameraPreview({
     active = true,
     startDelayMs = 0,
     itemWidth,
-    viewerCount = 0,
 }) {
     const [failed, setFailed] = useState(false);
     const [useHa, setUseHa] = useState(() => cameraUsesHaFeed(cam));
@@ -161,12 +160,6 @@ const CameraPreview = memo(function CameraPreview({
                         onHttpError={() => setStreamFailed(true)}
                     />
                 ) : null}
-                {viewerCount > 0 ? (
-                    <View style={styles.eyeBadge} pointerEvents="none">
-                        <Eye size={13} color="#fff" />
-                        <Text style={styles.eyeText}>{viewerCount}</Text>
-                    </View>
-                ) : null}
                 {failed && !hasFrame ? (
                     <View style={[StyleSheet.absoluteFill, styles.errorOverlay]}>
                         <Text style={styles.errorIcon}>📵</Text>
@@ -189,6 +182,8 @@ function CamerasList({
     active = true,
     scrollable = false,
     contentContainerStyle,
+    userId = '',
+    userName = '',
 }) {
     const isTabletGrid = columns > 2;
     const tabletWidth = `${Math.floor(100 / columns) - 2}%`;
@@ -214,10 +209,44 @@ function CamerasList({
         };
     }, [active, service?.adminUrl]);
 
-    const viewerCountFor = useCallback((cam) => {
+    // Being on the Cameras screen counts as watching every camera shown there
+    // (same signal the single-camera modal already sends, just for the whole
+    // grid instead of one stream). Heartbeats keep each row "live" on the
+    // server; they're closed the moment this screen stops being active.
+    useEffect(() => {
+        const adminUrl = service?.adminUrl;
+        const cams = Array.isArray(frigateCameras) ? frigateCameras : [];
+        if (!active || !adminUrl || !cams.length) return undefined;
+        let stopped = false;
+        const beat = () => {
+            cams.forEach((cam) => {
+                pulseCameraWatch({ adminUrl, camera: cam, userId, userName }).catch(() => {});
+            });
+        };
+        beat();
+        const timer = setInterval(() => {
+            if (!stopped) beat();
+        }, 6000);
+        return () => {
+            stopped = true;
+            clearInterval(timer);
+            cams.forEach((cam) => {
+                endCameraWatch({ adminUrl, camera: cam }).catch(() => {});
+            });
+        };
+    }, [active, service?.adminUrl, frigateCameras, userId, userName]);
+
+    const watcherLabelFor = useCallback((cam) => {
         const name = cameraWatchName(cam).toLowerCase();
-        if (!name) return 0;
-        return watchers.filter((row) => String(row.camera || '').replace(/^camera\./, '').trim().toLowerCase() === name).length;
+        if (!name) return '';
+        const names = [...new Set(
+            watchers
+                .filter((row) => String(row.camera || '').replace(/^camera\./, '').trim().toLowerCase() === name)
+                .map((row) => String(row.userName || '').trim() || 'Someone'),
+        )];
+        if (!names.length) return '';
+        const shown = names.slice(0, 2).join(', ');
+        return names.length > 2 ? `${shown} +${names.length - 2}` : shown;
     }, [watchers]);
 
     const onViewableItemsChanged = useCallback(({ viewableItems }) => {
@@ -248,12 +277,17 @@ function CamerasList({
                 startDelayMs={Math.min(index * 80, 400)}
                 sensorIds={resolveSensorIds(cam, cameraSensors)}
                 entityMap={entityMap}
-                viewerCount={viewerCountFor(cam)}
             />
             <View style={styles.cameraNameContainer}>
                 <Text style={styles.cameraName} numberOfLines={1}>
                     {formatCameraName(cam.friendly_name || cam.name) || 'Camera'}
                 </Text>
+                {watcherLabelFor(cam) ? (
+                    <View style={styles.watcherRow}>
+                        <Users size={12} color="rgba(255,255,255,0.7)" />
+                        <Text style={styles.watcherText} numberOfLines={1}>{watcherLabelFor(cam)}</Text>
+                    </View>
+                ) : null}
             </View>
         </TouchableOpacity>
     );
@@ -326,24 +360,6 @@ const styles = StyleSheet.create({
     cameraWrapper: {
         width: '100%',
     },
-    eyeBadge: {
-        position: 'absolute',
-        top: 8,
-        right: 8,
-        zIndex: 4,
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 4,
-        backgroundColor: 'rgba(0,0,0,0.62)',
-        borderRadius: 12,
-        paddingHorizontal: 8,
-        paddingVertical: 4,
-    },
-    eyeText: {
-        color: '#fff',
-        fontSize: 12,
-        fontWeight: '600',
-    },
     imageContainer: {
         width: '100%',
         aspectRatio: 16 / 9,
@@ -364,6 +380,17 @@ const styles = StyleSheet.create({
     },
     cameraNameContainer: {
         paddingHorizontal: 4,
+    },
+    watcherRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        marginTop: 2,
+    },
+    watcherText: {
+        color: 'rgba(255,255,255,0.7)',
+        fontSize: 12,
+        flex: 1,
     },
     cameraName: {
         color: 'rgba(255, 255, 255, 0.8)',

@@ -1,7 +1,8 @@
-import { useState, useEffect, memo } from 'react';
+import { useState, useEffect, useMemo, memo, useSyncExternalStore } from 'react';
 import { View, Text, TouchableOpacity, Pressable, StyleSheet, ScrollView, FlatList, TextInput, Alert, ActivityIndicator, Switch } from 'react-native';
 import { Colors } from '../../constants/Colors';
-import { Map, Layers, ChevronRight, User, LogOut, Brain, Check, Save, Bell, Settings, Play, Wifi, Clock, BarChart2, ScrollText, Database, Activity, Smartphone, Heart, Sparkles, Monitor, LayoutGrid, Timer, Home, Users, ShieldCheck, UserRound } from 'lucide-react-native';
+import { Map as MapIcon, Layers, ChevronDown, ChevronUp, ChevronRight, User, LogOut, Brain, Check, Save, Bell, Settings, Play, Wifi, Clock, BarChart2, ScrollText, Database, Activity, Smartphone, Heart, Sparkles, Monitor, LayoutGrid, Timer, Home, Users, ShieldCheck, UserRound, PhoneCall, Languages } from 'lucide-react-native';
+import { haEntityDisplayName } from '../../utils/haEntityName';
 import { router } from 'expo-router';
 import { AIService } from '../../services/ai';
 import * as SecureStore from 'expo-secure-store';
@@ -17,16 +18,83 @@ import {
 import { HAService } from '../../services/ha';
 import { beginHomeSession } from '../../utils/dashboardCache';
 import { loadHaProfiles } from '../../utils/storage';
+import { getWidgetSceneIds, setWidgetSceneIds, getWidgetIcons, setWidgetIcon, getWidgetShowNames, setWidgetShowNames, isWidgetControl, widgetControlLabel, WIDGET_ICON_CHOICES, MAX_WIDGET_CONTROLS } from '../../services/sceneWidget';
+import SceneWidget from '../../modules/expo-scene-widget';
 import MonitoredEntitiesModal from './MonitoredEntitiesModal';
 import AlertEntitiesModal from './AlertEntitiesModal';
 import MyPreferencesModal from './MyPreferencesModal';
 import PreferencedEntitiesModal from './PreferencedEntitiesModal';
 import { Heading, CF } from '../../utils/typography';
 import useDeviceType from '../../hooks/useDeviceType';
+import { buildDeviceAreaMap, resolveEntityAreaId } from '../../utils/roomHelpers';
+import { getLanguage, subscribeLanguage } from '../../utils/languageStore';
+import { setAppLanguage } from '../../utils/language';
 
 function capitalizeWords(str) {
     if (!str) return '';
     return str.replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function LanguageSetting() {
+    const language = useSyncExternalStore(subscribeLanguage, getLanguage, getLanguage);
+    const choose = (next) => {
+        if (next === language) return;
+        setAppLanguage(next);
+    };
+    return (
+        <View style={styles.listItem}>
+            <View style={{ flex: 1 }}>
+                <View style={styles.itemInfo}>
+                    <View style={styles.iconContainer}>
+                        <Languages size={20} color={Colors.text} />
+                    </View>
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                        <Text style={styles.itemName}>Language</Text>
+                        <Text style={styles.itemSub}>Arabic translates the app and names from Home Assistant. The layout flips after a restart.</Text>
+                    </View>
+                </View>
+                <View style={styles.langChoices}>
+                    {[
+                        { id: 'en', label: 'English' },
+                        { id: 'ar', label: 'العربية' },
+                    ].map((option) => {
+                        const selected = language === option.id;
+                        return (
+                            <TouchableOpacity
+                                key={option.id}
+                                style={[styles.langChoice, selected && styles.langChoiceOn]}
+                                onPress={() => choose(option.id)}
+                                activeOpacity={0.75}
+                            >
+                                <Text style={[styles.langChoiceText, selected && styles.langChoiceTextOn]}>
+                                    {option.label}
+                                </Text>
+                            </TouchableOpacity>
+                        );
+                    })}
+                </View>
+            </View>
+        </View>
+    );
+}
+
+const WIDGET_TYPE_FILTERS = [
+    { id: 'all', label: 'All' },
+    { id: 'scene', label: 'Scenes' },
+    { id: 'light', label: 'Lights' },
+    { id: 'cover', label: 'Garage' },
+    { id: 'switch', label: 'Switches' },
+    { id: 'lock', label: 'Locks' },
+];
+
+function widgetTypeId(entityId) {
+    const domain = String(entityId || '').split('.')[0];
+    if (domain === 'scene' || domain === 'script' || domain === 'automation') return 'scene';
+    if (domain === 'light') return 'light';
+    if (domain === 'cover') return 'cover';
+    if (domain === 'switch' || domain === 'input_boolean' || domain === 'fan' || domain === 'button' || domain === 'input_button') return 'switch';
+    if (domain === 'lock') return 'lock';
+    return 'other';
 }
 
 function SettingsView({
@@ -64,6 +132,19 @@ function SettingsView({
     const [activeAccountId, setActiveAccountId] = useState(null);
     const [loadingAccounts, setLoadingAccounts] = useState(false);
     const [removingAccountId, setRemovingAccountId] = useState(null);
+    const [monitoredEntities, setMonitoredEntities] = useState([]);
+    const [entitiesLoading, setEntitiesLoading] = useState(false);
+    const [savingEntityId, setSavingEntityId] = useState(null);
+    const [widgetChoices, setWidgetChoices] = useState([]);
+    const [widgetSceneIds, setWidgetSceneIdsState] = useState(null);
+    const [widgetScenesLoading, setWidgetScenesLoading] = useState(false);
+    const [widgetQuery, setWidgetQuery] = useState('');
+    const [widgetFilter, setWidgetFilter] = useState('all');
+    const [widgetOpen, setWidgetOpen] = useState(false);
+    const [widgetIcons, setWidgetIcons] = useState({});
+    const [widgetShowNames, setWidgetShowNamesState] = useState(true);
+    const [iconEditor, setIconEditor] = useState('');
+    const [intercomOpen, setIntercomOpen] = useState(false);
 
     const loadSavedAccounts = async ({ silent } = {}) => {
         if (!silent) setLoadingAccounts(true);
@@ -261,10 +342,102 @@ function SettingsView({
     const [preferencesModalVisible, setPreferencesModalVisible] = useState(false);
     const [preferencedEntitiesModalVisible, setPreferencedEntitiesModalVisible] = useState(false);
 
-    // Still-open reminder (locks/sensors when armed, garage, shutters >50%)
-    const REMINDER_OPTIONS = [10, 15, 20, 25, 30, 45, 60];
-    const [stillOpenMinutes, setStillOpenMinutes] = useState(25);
-    const [savingReminder, setSavingReminder] = useState(false);
+    const DELAY_OPTIONS = [5, 10, 15, 20, 30, 45, 60];
+    const [armedReminderMin, setArmedReminderMin] = useState(10);
+    const [savingAlertKey, setSavingAlertKey] = useState('');
+
+    // Intercom call recipients — mirrors the web admin "who can get the call"
+    // picker so this can be managed from the app's Settings too.
+    const [intercomLoading, setIntercomLoading] = useState(false);
+    const [intercomSaving, setIntercomSaving] = useState(false);
+    const [intercomConfigured, setIntercomConfigured] = useState(false);
+    const [intercomRestricted, setIntercomRestricted] = useState(false);
+    const [intercomRecipientIds, setIntercomRecipientIds] = useState([]);
+    const [intercomPeople, setIntercomPeople] = useState([]);
+    const [intercomQuery, setIntercomQuery] = useState('');
+    const [intercomNote, setIntercomNote] = useState('');
+
+    const loadIntercomRecipients = async () => {
+        if (!adminUrl) return;
+        setIntercomLoading(true);
+        setIntercomNote('');
+        try {
+            const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
+            const [peopleRes, recipRes] = await Promise.all([
+                authFetch(`${base}api/users`, { cache: 'no-store' }),
+                authFetch(`${base}api/intercom/recipients`, { cache: 'no-store' }),
+            ]);
+            const people = await peopleRes.json().catch(() => null);
+            const recip = await recipRes.json().catch(() => null);
+            setIntercomPeople(Array.isArray(people) ? people : []);
+            if (!Array.isArray(people) || !people.length) {
+                setIntercomNote(people?.error || 'No Home Assistant users found.');
+            }
+            if (recipRes.ok && recip?.configured) {
+                setIntercomConfigured(true);
+                setIntercomRestricted(!!recip.restricted);
+                setIntercomRecipientIds(Array.isArray(recip.callUserIds) ? recip.callUserIds.map(String) : []);
+            } else {
+                setIntercomConfigured(false);
+            }
+        } catch {
+            setIntercomConfigured(false);
+            setIntercomNote('Could not load intercom recipients.');
+        } finally {
+            setIntercomLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        if (adminUrl) loadIntercomRecipients();
+    }, [adminUrl]);
+
+    const saveIntercomRecipients = async (restricted, ids) => {
+        if (!adminUrl) return;
+        setIntercomSaving(true);
+        try {
+            const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
+            await authFetch(`${base}api/intercom/recipients`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ restricted, callUserIds: ids }),
+            });
+        } catch {
+            Alert.alert('Error', 'Could not save intercom recipients.');
+        } finally {
+            setIntercomSaving(false);
+        }
+    };
+
+    const toggleIntercomRecipient = (person) => {
+        const keys = [person.user_id, person.username].map((v) => String(v || '').trim()).filter(Boolean);
+        if (!keys.length) return;
+        const currentlyAll = !intercomRestricted;
+        const base = currentlyAll
+            ? intercomPeople.flatMap((row) => [row.user_id, row.username].map((v) => String(v || '').trim()).filter(Boolean))
+            : intercomRecipientIds;
+        const isOn = currentlyAll || keys.some((key) => intercomRecipientIds.some((id) => id.toLowerCase() === key.toLowerCase()));
+        const next = new Set(base);
+        if (isOn) {
+            keys.forEach((key) => {
+                for (const id of [...next]) {
+                    if (id.toLowerCase() === key.toLowerCase()) next.delete(id);
+                }
+            });
+        } else {
+            keys.forEach((key) => next.add(key));
+        }
+        const nextIds = [...next];
+        setIntercomRestricted(true);
+        setIntercomRecipientIds(nextIds);
+        saveIntercomRecipients(true, nextIds);
+    };
+
+    const resetIntercomToEveryone = () => {
+        setIntercomRestricted(false);
+        setIntercomRecipientIds([]);
+        saveIntercomRecipients(false, []);
+    };
 
     useEffect(() => {
         if (!adminUrl) return;
@@ -272,34 +445,55 @@ function SettingsView({
         authFetch(`${base}api/config`)
             .then(r => r.json())
             .then(cfg => {
-                const ms = Number(cfg?.still_open_reminder_ms);
-                if (ms > 0) setStillOpenMinutes(Math.round(ms / 60000));
+                const minutes = (key, fallback) => {
+                    const ms = Number(cfg?.[key]);
+                    return ms > 0 ? Math.round(ms / 60000) : fallback;
+                };
+                setArmedReminderMin(minutes('alert_armed_reminder_ms', 10));
             })
             .catch(() => {});
     }, [adminUrl]);
 
-    const saveStillOpenMinutes = async (minutes) => {
+    const saveAlertSetting = async (key, value, apply) => {
         if (!adminUrl) {
             Alert.alert('Error', 'Admin URL is not configured.');
             return;
         }
-        setStillOpenMinutes(minutes);
-        setSavingReminder(true);
+        apply(value);
+        setSavingAlertKey(key);
         try {
             const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
             const saveRes = await authFetch(`${base}api/config`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ still_open_reminder_ms: minutes * 60 * 1000 }),
+                body: JSON.stringify({ [key]: value }),
             });
             const data = await saveRes.json();
             if (!saveRes.ok) throw new Error(data?.error || 'Failed to save');
         } catch (e) {
-            Alert.alert('Error', e.message || 'Failed to save reminder time');
+            Alert.alert('Error', e.message || 'Failed to save alert setting');
         } finally {
-            setSavingReminder(false);
+            setSavingAlertKey('');
         }
     };
+
+    const renderDelay = (settingKey, current, setter) => (
+        <View style={styles.reminderChips}>
+            {DELAY_OPTIONS.map((m) => {
+                const active = current === m;
+                return (
+                    <TouchableOpacity
+                        key={m}
+                        style={[styles.reminderChip, active && styles.reminderChipActive]}
+                        onPress={() => saveAlertSetting(settingKey, m * 60 * 1000, () => setter(m))}
+                        disabled={!!savingAlertKey}
+                    >
+                        <Text style={[styles.reminderChipText, active && styles.reminderChipTextActive]}>{m}m</Text>
+                    </TouchableOpacity>
+                );
+            })}
+        </View>
+    );
 
     // Generic Toggle Handler (Persist + Notify Parent)
     const handleToggleSetting = async (key, val) => {
@@ -325,6 +519,231 @@ function SettingsView({
     const [activeModel, setActiveModel] = useState('openai');
     const [loadingKeys, setLoadingKeys] = useState(false);
     const [saving, setSaving] = useState(false);
+
+    useEffect(() => {
+        if (activeTab !== 'general' || !adminUrl) return undefined;
+        let cancelled = false;
+        const loadWidgetScenes = async () => {
+            setWidgetScenesLoading(true);
+            try {
+                const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
+                const [statesRes, quickRes, saved, icons, showNames] = await Promise.all([
+                    authFetch(`${base}api/states?t=${Date.now()}`),
+                    authFetch(`${base}api/quick-scenes?t=${Date.now()}`),
+                    getWidgetSceneIds(),
+                    getWidgetIcons(),
+                    getWidgetShowNames(),
+                ]);
+                const states = await statesRes.json().catch(() => null);
+                const quick = await quickRes.json().catch(() => null);
+                if (cancelled) return;
+                const rows = (Array.isArray(states) ? states : [])
+                    .filter((entity) => isWidgetControl(entity?.entity_id))
+                    .map((entity) => ({
+                        entity_id: String(entity.entity_id),
+                        name: entity?.attributes?.friendly_name || entity.entity_id,
+                    }))
+                    .sort((a, b) => a.name.localeCompare(b.name));
+                const quickIds = (Array.isArray(quick) ? quick : [])
+                    .map((scene) => String(scene?.entity_id || ''))
+                    .filter(Boolean)
+                    .slice(0, MAX_WIDGET_CONTROLS);
+                const selected = Array.isArray(saved) ? saved.slice(0, MAX_WIDGET_CONTROLS) : quickIds;
+                setWidgetChoices(rows);
+                setWidgetSceneIdsState(selected);
+                setWidgetIcons(icons || {});
+                setWidgetShowNamesState(showNames);
+                if (saved == null) {
+                    setWidgetSceneIds(selected).catch(() => {});
+                }
+            } catch (e) {
+                console.log('[Settings] Failed to load widget scenes:', e?.message || e);
+            } finally {
+                if (!cancelled) setWidgetScenesLoading(false);
+            }
+        };
+        loadWidgetScenes();
+        return () => { cancelled = true; };
+    }, [activeTab, adminUrl]);
+
+    const widgetRoomByEntity = useMemo(() => {
+        const areaName = new Map();
+        const areaSource = registryAreas.length ? registryAreas : areas;
+        for (const area of areaSource) {
+            const id = area?.area_id;
+            const name = String(area?.name || '').trim();
+            if (id && name) areaName.set(id, name);
+        }
+        const deviceArea = buildDeviceAreaMap(registryDevices);
+        const rooms = new Map();
+        for (const row of registryEntities) {
+            if (!row?.entity_id) continue;
+            const areaId = resolveEntityAreaId(row, deviceArea);
+            const name = areaId ? areaName.get(areaId) : '';
+            if (name) rooms.set(row.entity_id, name);
+        }
+        return rooms;
+    }, [areas, registryAreas, registryDevices, registryEntities]);
+
+    const saveWidgetSelection = (next) => {
+        const capped = next.slice(0, MAX_WIDGET_CONTROLS);
+        setWidgetSceneIdsState(capped);
+        setWidgetSceneIds(capped).catch(() => {
+            setWidgetSceneIdsState(widgetSceneIds);
+            Alert.alert('Could not update', 'The widget scenes were not saved.');
+        });
+    };
+
+    const addWidgetControl = (entityId) => {
+        const current = Array.isArray(widgetSceneIds) ? widgetSceneIds : [];
+        if (current.includes(entityId)) return;
+        if (current.length >= MAX_WIDGET_CONTROLS) {
+            Alert.alert('Four controls', 'Remove one before adding another. The widget holds 4.');
+            return;
+        }
+        saveWidgetSelection([...current, entityId]);
+    };
+
+    const removeWidgetControl = (entityId) => {
+        const current = Array.isArray(widgetSceneIds) ? widgetSceneIds : [];
+        saveWidgetSelection(current.filter((id) => id !== entityId));
+    };
+
+    const chooseWidgetIcon = (entityId, icon) => {
+        setWidgetIcons((prev) => {
+            const next = { ...prev };
+            if (!icon) delete next[entityId];
+            else next[entityId] = icon;
+            return next;
+        });
+        setWidgetIcon(entityId, icon).catch(() => {});
+        setIconEditor('');
+    };
+
+    const saveWidgetShowNames = (show) => {
+        setWidgetShowNamesState(show);
+        setWidgetShowNames(show).catch(() => {
+            setWidgetShowNamesState(!show);
+        });
+    };
+
+    const pickWidgetPhoto = async (entityId) => {
+        let ImagePicker;
+        try {
+            ImagePicker = require('expo-image-picker');
+        } catch {
+            Alert.alert('Your own icon', 'Choosing a picture needs the next app update. You can still pick Garage, Light, or another icon below.');
+            return;
+        }
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) {
+            Alert.alert('Photos', 'Allow photo access to use your own icon.');
+            return;
+        }
+        const result = await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            allowsEditing: true,
+            aspect: [1, 1],
+            quality: 0.4,
+            base64: true,
+        });
+        if (result.canceled || !result.assets?.[0]?.base64) return;
+        const token = SceneWidget.saveWidgetIcon(entityId, result.assets[0].base64);
+        if (!token) {
+            Alert.alert('Could not save', 'That picture was not saved for the widget.');
+            return;
+        }
+        chooseWidgetIcon(entityId, token);
+    };
+
+    const moveWidgetScene = (entityId, direction) => {
+        const current = Array.isArray(widgetSceneIds) ? [...widgetSceneIds] : [];
+        const index = current.indexOf(entityId);
+        const target = index + direction;
+        if (index < 0 || target < 0 || target >= current.length) return;
+        const [item] = current.splice(index, 1);
+        current.splice(target, 0, item);
+        saveWidgetSelection(current);
+    };
+
+    useEffect(() => {
+        if (activeTab !== 'notifications' || !adminUrl) return undefined;
+        let cancelled = false;
+        const load = async () => {
+            setEntitiesLoading(true);
+            try {
+                const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
+                const res = await authFetch(`${base}api/monitor?t=${Date.now()}`);
+                const data = await res.json();
+                if (!cancelled && data.success && Array.isArray(data.entities)) {
+                    setMonitoredEntities(data.entities);
+                }
+            } catch (e) {
+                console.log('[Settings] Failed to load entities:', e?.message || e);
+            } finally {
+                if (!cancelled) setEntitiesLoading(false);
+            }
+        };
+        load();
+        return () => { cancelled = true; };
+    }, [activeTab, adminUrl]);
+
+    const quietAlerts = useMemo(() => {
+        const now = Date.now();
+        const deviceById = new Map((registryDevices || []).map((device) => [device.id, device]));
+        const registryById = new Map((registryEntities || []).map((row) => [row.entity_id, row]));
+        const stateById = new Map((entities || []).map((item) => [item.entity_id, item]));
+        return monitoredEntities
+            .filter((row) => {
+                const until = Number(row.ignoreUntil || 0);
+                const ignored = row.ignored === 1 || row.ignored === true;
+                return ignored || until > now;
+            })
+            .map((row) => {
+                const id = row.entity_id;
+                const reg = registryById.get(id);
+                const device = reg?.device_id ? deviceById.get(reg.device_id) : null;
+                const name = haEntityDisplayName({
+                    entityId: id,
+                    state: stateById.get(id),
+                    registryEntity: reg,
+                    device,
+                });
+                const until = Number(row.ignoreUntil || 0);
+                let untilLabel = 'until you turn it back on';
+                if (until > now) {
+                    const days = Math.max(1, Math.ceil((until - now) / 86_400_000));
+                    untilLabel = days <= 1 ? 'for a day' : days <= 7 ? 'for a week' : 'for a month';
+                }
+                return { entity_id: id, name, untilLabel };
+            })
+            .sort((a, b) => a.name.localeCompare(b.name));
+    }, [entities, monitoredEntities, registryEntities, registryDevices]);
+
+    const resumeAlert = async (entityId) => {
+        if (!adminUrl || !entityId || savingEntityId) return;
+        const previous = monitoredEntities;
+        setSavingEntityId(entityId);
+        setMonitoredEntities((prev) => prev.map((item) => (
+            item.entity_id === entityId ? { ...item, ignored: 0, ignoreUntil: null } : item
+        )));
+        try {
+            const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
+            const res = await authFetch(`${base}api/monitor`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ entity_id: entityId, ignoreFor: 'clear' }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success === false) throw new Error(data.error || 'Update failed');
+            onEntitiesChanged?.();
+        } catch (e) {
+            setMonitoredEntities(previous);
+            Alert.alert('Could not update', e?.message || 'Try again.');
+        } finally {
+            setSavingEntityId(null);
+        }
+    };
 
     useEffect(() => {
         if (activeTab === 'ai') {
@@ -408,7 +827,7 @@ function SettingsView({
                 >
                     <View style={styles.itemInfo}>
                         <View style={styles.iconContainer}>
-                            <Map size={20} color={Colors.text} />
+                            <MapIcon size={20} color={Colors.text} />
                         </View>
                         <View>
                             <Text style={styles.itemName}>{area.name}</Text>
@@ -594,9 +1013,15 @@ function SettingsView({
 
 
     const renderGeneralSettings = () => (
-        <ScrollView contentContainerStyle={styles.listContent}>
+        <ScrollView
+            contentContainerStyle={styles.listContent}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            nestedScrollEnabled
+        >
             <View style={styles.section}>
                 <Text style={styles.sectionHeader}>Display</Text>
+                <LanguageSetting />
 
                 {/* Show Active Users Toggle */}
                 <View style={styles.listItem}>
@@ -620,7 +1045,7 @@ function SettingsView({
                 <View style={styles.listItem}>
                     <View style={styles.itemInfo}>
                         <View style={styles.iconContainer}>
-                            <Map size={20} color={Colors.text} />
+                            <MapIcon size={20} color={Colors.text} />
                         </View>
                         <View style={{ flex: 1, paddingRight: 8 }}>
                             <Text style={styles.itemName}>Open room automatically</Text>
@@ -644,7 +1069,7 @@ function SettingsView({
                 <View style={styles.listItem}>
                     <View style={styles.itemInfo}>
                         <View style={styles.iconContainer}>
-                            <Map size={20} color={Colors.text} />
+                            <MapIcon size={20} color={Colors.text} />
                         </View>
                         <View>
                             <Text style={styles.itemName}>Auto-Room (On Visit)</Text>
@@ -730,76 +1155,292 @@ function SettingsView({
                 */}
             </View>
 
-            {/* Notifications section is not used right now — re-enable by
-                uncommenting this whole block.
             <View style={styles.section}>
-                <Text style={styles.sectionHeader}>Notifications</Text>
-
-                <View style={styles.listItem}>
-                    <View style={[styles.itemInfo, { flex: 1 }]}>
-                        <View style={styles.iconContainer}>
-                            <Timer size={20} color={Colors.text} />
-                        </View>
-                        <View style={{ flex: 1 }}>
-                            <Text style={styles.itemName}>Still-Open Reminder</Text>
-                            <Text style={styles.itemSub}>
-                                Remind again if lock/sensor (when armed), garage, or shutter (&gt;50%) stays open
-                            </Text>
-                            <View style={styles.reminderChips}>
-                                {REMINDER_OPTIONS.map((m) => {
-                                    const active = stillOpenMinutes === m;
-                                    return (
-                                        <TouchableOpacity
-                                            key={m}
-                                            style={[styles.reminderChip, active && styles.reminderChipActive]}
-                                            onPress={() => saveStillOpenMinutes(m)}
-                                            disabled={savingReminder}
-                                        >
-                                            <Text style={[styles.reminderChipText, active && styles.reminderChipTextActive]}>
-                                                {m}m
-                                            </Text>
+                <TouchableOpacity
+                    style={styles.collapseHeader}
+                    onPress={() => setWidgetOpen((open) => !open)}
+                    activeOpacity={0.7}
+                >
+                    <Text style={[styles.sectionHeader, styles.collapseTitle]}>Widget</Text>
+                    {widgetOpen ? (
+                        <ChevronUp size={18} color={Colors.textDim} />
+                    ) : (
+                        <ChevronDown size={18} color={Colors.textDim} />
+                    )}
+                </TouchableOpacity>
+                {widgetOpen ? (
+                <View>
+                <Text style={styles.widgetHint}>
+                    Add up to 4. On the Lock Screen widget list, each control appears on its own, using the name you picked. All controls is the one that shows all four together. Remove the old Choose button before adding these. Choose Icon and name, or Icon only. A light shows yellow when it is on and white when it is off. Tap Icon to use Garage, Light, or a picture of your own.
+                </Text>
+                <View style={styles.widgetFilters}>
+                    <TouchableOpacity
+                        style={[styles.widgetFilter, widgetShowNames && styles.widgetFilterOn]}
+                        onPress={() => saveWidgetShowNames(true)}
+                    >
+                        <Text style={[styles.widgetFilterText, widgetShowNames && styles.widgetFilterTextOn]}>Icon and name</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                        style={[styles.widgetFilter, !widgetShowNames && styles.widgetFilterOn]}
+                        onPress={() => saveWidgetShowNames(false)}
+                    >
+                        <Text style={[styles.widgetFilterText, !widgetShowNames && styles.widgetFilterTextOn]}>Icon only</Text>
+                    </TouchableOpacity>
+                </View>
+                {widgetScenesLoading ? (
+                    <ActivityIndicator color={Colors.primary} style={{ marginVertical: 16 }} />
+                ) : widgetChoices.length === 0 ? (
+                    <Text style={styles.widgetHint}>Nothing to add yet.</Text>
+                ) : (
+                    <>
+                    <Text style={styles.widgetCount}>
+                        {(Array.isArray(widgetSceneIds) ? widgetSceneIds.length : 0)} of {MAX_WIDGET_CONTROLS} added
+                    </Text>
+                    {(Array.isArray(widgetSceneIds) ? widgetSceneIds : []).length === 0 ? (
+                        <Text style={styles.widgetHint}>None yet. Search below and tap Add.</Text>
+                    ) : (
+                        <View style={styles.widgetSelected}>
+                            {(Array.isArray(widgetSceneIds) ? widgetSceneIds : []).map((entityId, order, selectedIds) => {
+                                const scene = widgetChoices.find((item) => item.entity_id === entityId) || { entity_id: entityId, name: entityId };
+                                const iconValue = widgetIcons[entityId] || '';
+                                const iconLabel = iconValue.startsWith('file:')
+                                    ? 'Your icon'
+                                    : (WIDGET_ICON_CHOICES.find((choice) => choice.id === iconValue)?.label || 'Auto');
+                                const editing = iconEditor === entityId;
+                                return (
+                                    <View key={entityId}>
+                                    <View style={styles.widgetRow}>
+                                        <View style={styles.widgetRowText}>
+                                            <Text style={styles.itemName} numberOfLines={1}>{scene.name}</Text>
+                                            <Text style={styles.itemSub} numberOfLines={1}>{widgetControlLabel(scene.entity_id)} · {iconLabel}</Text>
+                                        </View>
+                                        <TouchableOpacity onPress={() => setIconEditor(editing ? '' : entityId)} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+                                            <Text style={styles.widgetAdd}>Icon</Text>
                                         </TouchableOpacity>
+                                        <View style={styles.widgetOrder}>
+                                            <TouchableOpacity
+                                                onPress={() => moveWidgetScene(entityId, -1)}
+                                                disabled={order === 0}
+                                                hitSlop={{ top: 10, bottom: 10, left: 8, right: 6 }}
+                                            >
+                                                <ChevronUp size={18} color={order === 0 ? 'rgba(255,255,255,0.2)' : Colors.textDim} />
+                                            </TouchableOpacity>
+                                            <TouchableOpacity
+                                                onPress={() => moveWidgetScene(entityId, 1)}
+                                                disabled={order === selectedIds.length - 1}
+                                                hitSlop={{ top: 10, bottom: 10, left: 6, right: 8 }}
+                                            >
+                                                <ChevronDown size={18} color={order === selectedIds.length - 1 ? 'rgba(255,255,255,0.2)' : Colors.textDim} />
+                                            </TouchableOpacity>
+                                        </View>
+                                        <TouchableOpacity onPress={() => removeWidgetControl(entityId)} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+                                            <Text style={styles.widgetRemove}>Remove</Text>
+                                        </TouchableOpacity>
+                                    </View>
+                                    {editing ? (
+                                        <View style={styles.widgetIconGrid}>
+                                            {WIDGET_ICON_CHOICES.map((choice) => {
+                                                const selected = choice.id ? iconValue === choice.id : !iconValue;
+                                                return (
+                                                    <TouchableOpacity
+                                                        key={choice.label}
+                                                        style={[styles.widgetFilter, selected && styles.widgetFilterOn]}
+                                                        onPress={() => chooseWidgetIcon(entityId, choice.id)}
+                                                    >
+                                                        <Text style={[styles.widgetFilterText, selected && styles.widgetFilterTextOn]}>{choice.label}</Text>
+                                                    </TouchableOpacity>
+                                                );
+                                            })}
+                                            <TouchableOpacity
+                                                style={[styles.widgetFilter, iconValue.startsWith('file:') && styles.widgetFilterOn]}
+                                                onPress={() => pickWidgetPhoto(entityId)}
+                                            >
+                                                <Text style={[styles.widgetFilterText, iconValue.startsWith('file:') && styles.widgetFilterTextOn]}>My picture</Text>
+                                            </TouchableOpacity>
+                                        </View>
+                                    ) : null}
+                                    </View>
+                                );
+                            })}
+                        </View>
+                    )}
+                    <TextInput
+                        style={styles.entitySearch}
+                        placeholder="Search a light, garage, or scene"
+                        placeholderTextColor={Colors.textDim}
+                        value={widgetQuery}
+                        onChangeText={setWidgetQuery}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                    />
+                    <View style={styles.widgetFilters}>
+                        {WIDGET_TYPE_FILTERS.map((filter) => {
+                            const selected = widgetFilter === filter.id;
+                            return (
+                                <TouchableOpacity
+                                    key={filter.id}
+                                    style={[styles.widgetFilter, selected && styles.widgetFilterOn]}
+                                    onPress={() => setWidgetFilter(filter.id)}
+                                >
+                                    <Text style={[styles.widgetFilterText, selected && styles.widgetFilterTextOn]}>{filter.label}</Text>
+                                </TouchableOpacity>
+                            );
+                        })}
+                    </View>
+                    {(() => {
+                        const selectedIds = Array.isArray(widgetSceneIds) ? widgetSceneIds : [];
+                        const query = widgetQuery.trim().toLowerCase();
+                        if (widgetFilter === 'all' && !query) {
+                            return <Text style={styles.widgetHint}>Type a name, or choose Scenes, Lights, or Garage.</Text>;
+                        }
+                        const rows = widgetChoices.filter((scene) => {
+                            if (selectedIds.includes(scene.entity_id)) return false;
+                            if (widgetFilter !== 'all' && widgetTypeId(scene.entity_id) !== widgetFilter) return false;
+                            if (!query) return true;
+                            const room = widgetRoomByEntity.get(scene.entity_id) || '';
+                            return scene.name.toLowerCase().includes(query)
+                                || scene.entity_id.toLowerCase().includes(query)
+                                || room.toLowerCase().includes(query)
+                                || widgetControlLabel(scene.entity_id).toLowerCase().includes(query);
+                        }).slice(0, 40);
+                        if (rows.length === 0) {
+                            return <Text style={styles.widgetHint}>Nothing matches that search.</Text>;
+                        }
+                        return (
+                            <ScrollView
+                                style={styles.widgetResultList}
+                                contentContainerStyle={styles.widgetResultContent}
+                                nestedScrollEnabled
+                                keyboardShouldPersistTaps="handled"
+                                showsVerticalScrollIndicator
+                            >
+                                {rows.map((scene) => {
+                                    const room = widgetRoomByEntity.get(scene.entity_id) || '';
+                                    return (
+                                    <View key={scene.entity_id} style={styles.widgetRow}>
+                                        <View style={styles.widgetRowText}>
+                                            <Text style={styles.itemName} numberOfLines={1}>{scene.name}</Text>
+                                            <Text style={styles.widgetEntity} numberOfLines={1}>
+                                                {scene.entity_id}{room ? ` · ${room}` : ''}
+                                            </Text>
+                                        </View>
+                                        <TouchableOpacity onPress={() => addWidgetControl(scene.entity_id)} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+                                            <Text style={styles.widgetAdd}>Add</Text>
+                                        </TouchableOpacity>
+                                    </View>
                                     );
                                 })}
-                            </View>
-                            {savingReminder ? (
-                                <ActivityIndicator size="small" color={Colors.primary} style={{ marginTop: 8 }} />
-                            ) : (
-                                <Text style={[styles.itemSub, { marginTop: 6 }]}>
-                                    Current: every {stillOpenMinutes} minutes
-                                </Text>
-                            )}
-                        </View>
-                    </View>
+                            </ScrollView>
+                        );
+                    })()}
+                    </>
+                )}
                 </View>
-
-                <TouchableOpacity style={styles.listItem} onPress={() => setMonitoredModalVisible(true)}>
-                    <View style={styles.itemInfo}>
-                        <View style={styles.iconContainer}>
-                            <Database size={20} color={Colors.text} />
-                        </View>
-                        <View>
-                            <Text style={styles.itemName}>Monitored Entities</Text>
-                            <Text style={styles.itemSub}>Manage ignored entities</Text>
-                        </View>
-                    </View>
-                    <ChevronRight size={20} color={Colors.textDim} />
-                </TouchableOpacity>
-
-                <TouchableOpacity style={styles.listItem} onPress={() => setAlertModalVisible(true)}>
-                    <View style={styles.itemInfo}>
-                        <View style={styles.iconContainer}>
-                            <Bell size={20} color={Colors.text} />
-                        </View>
-                        <View>
-                            <Text style={styles.itemName}>Alert Entities</Text>
-                            <Text style={styles.itemSub}>Configure state alerts</Text>
-                        </View>
-                    </View>
-                    <ChevronRight size={20} color={Colors.textDim} />
-                </TouchableOpacity>
+                ) : null}
             </View>
-            */}
+
+            {intercomConfigured ? (
+            <View style={styles.section}>
+                <TouchableOpacity
+                    style={styles.collapseHeader}
+                    onPress={() => setIntercomOpen((open) => !open)}
+                    activeOpacity={0.7}
+                >
+                    <Text style={[styles.sectionHeader, styles.collapseTitle]}>Intercom</Text>
+                    {intercomOpen ? (
+                        <ChevronUp size={18} color={Colors.textDim} />
+                    ) : (
+                        <ChevronDown size={18} color={Colors.textDim} />
+                    )}
+                </TouchableOpacity>
+                {intercomOpen ? (
+                <>
+                <View style={styles.listItem}>
+                        <View style={[styles.itemInfo, { flex: 1 }]}>
+                            <View style={styles.iconContainer}>
+                                <PhoneCall size={20} color={Colors.text} />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={styles.itemName}>Intercom Call Recipients</Text>
+                                <Text style={styles.itemSub}>
+                                    {intercomRestricted
+                                        ? 'Only the people switched on receive the door call.'
+                                        : 'Everyone receives the door call. Switch someone off to restrict it.'}
+                                </Text>
+
+                                {intercomLoading ? (
+                                    <ActivityIndicator size="small" color={Colors.primary} style={{ marginTop: 12 }} />
+                                ) : !intercomConfigured ? (
+                                    <Text style={[styles.itemSub, { marginTop: 8 }]}>
+                                        Intercom is not configured on this house yet.
+                                    </Text>
+                                ) : (
+                                    <>
+                                        {intercomNote ? (
+                                            <Text style={[styles.itemSub, { marginTop: 8, color: '#f59e0b' }]}>{intercomNote}</Text>
+                                        ) : null}
+                                        {intercomRestricted ? (
+                                            <TouchableOpacity onPress={resetIntercomToEveryone} style={{ marginTop: 8, marginBottom: 4 }}>
+                                                <Text style={{ color: Colors.primary, fontSize: 12, fontWeight: '700' }}>
+                                                    Reset — let everyone receive the call
+                                                </Text>
+                                            </TouchableOpacity>
+                                        ) : null}
+                                        <TextInput
+                                            style={[styles.entitySearch, { marginTop: 10 }]}
+                                            placeholder="Search people"
+                                            placeholderTextColor={Colors.textDim}
+                                            value={intercomQuery}
+                                            onChangeText={setIntercomQuery}
+                                            autoCapitalize="none"
+                                            autoCorrect={false}
+                                        />
+                                        <ScrollView style={styles.intercomPeopleList} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                                            {(() => {
+                                                const query = intercomQuery.trim().toLowerCase();
+                                                const seen = new Set();
+                                                const people = intercomPeople.filter((person) => {
+                                                    const id = String(person.user_id || person.username || person.id || '').toLowerCase();
+                                                    if (!id || seen.has(id)) return false;
+                                                    seen.add(id);
+                                                    if (!query) return true;
+                                                    const hay = `${person.name || ''} ${person.username || ''}`.toLowerCase();
+                                                    return hay.includes(query);
+                                                });
+                                                if (!people.length) {
+                                                    return <Text style={styles.itemSub}>No people match.</Text>;
+                                                }
+                                                return people.map((person) => {
+                                                    const keys = [person.user_id, person.username].map((v) => String(v || '').trim()).filter(Boolean);
+                                                    const on = !intercomRestricted || keys.some((key) => intercomRecipientIds.some((id) => id.toLowerCase() === key.toLowerCase()));
+                                                    return (
+                                                        <TouchableOpacity
+                                                            key={person.user_id || person.username || person.id}
+                                                            style={styles.intercomRecipientRow}
+                                                            onPress={() => toggleIntercomRecipient(person)}
+                                                            disabled={!keys.length || intercomSaving}
+                                                        >
+                                                            <View style={{ flex: 1 }}>
+                                                                <Text style={styles.itemName} numberOfLines={1}>{person.name || person.username || 'User'}</Text>
+                                                                <Text style={styles.itemSub} numberOfLines={1}>{on ? 'Receives calls' : 'Does not receive calls'}</Text>
+                                                            </View>
+                                                            <View style={[styles.intercomToggle, on && styles.intercomToggleOn]}>
+                                                                <View style={[styles.intercomToggleKnob, on && styles.intercomToggleKnobOn]} />
+                                                            </View>
+                                                        </TouchableOpacity>
+                                                    );
+                                                });
+                                            })()}
+                                        </ScrollView>
+                                    </>
+                                )}
+                            </View>
+                        </View>
+                    </View>
+                </>
+                ) : null}
+            </View>
+            ) : null}
 
             {/* Data & System section is not used right now — re-enable by
                 uncommenting this whole block.
@@ -1063,6 +1704,44 @@ function SettingsView({
         </ScrollView >
     );
 
+    const renderNotifications = () => (
+        <ScrollView contentContainerStyle={styles.listContent}>
+            <View style={styles.section}>
+                <Text style={styles.sectionHeader}>Quiet an alert</Text>
+                <Text style={styles.entityIntro}>
+                    Open the alert and tap Day, Week, or Month. Doors, locks, and inside cameras still alert while the house is armed.
+                </Text>
+            </View>
+
+            <View style={styles.section}>
+                <Text style={styles.sectionHeader}>Quiet right now</Text>
+                {entitiesLoading ? (
+                    <ActivityIndicator color={Colors.primary} style={{ marginVertical: 16 }} />
+                ) : quietAlerts.length === 0 ? (
+                    <Text style={styles.itemSub}>Nothing is quiet.</Text>
+                ) : quietAlerts.map((item) => (
+                    <View key={item.entity_id} style={styles.listItem}>
+                        <View style={{ flex: 1, paddingRight: 12 }}>
+                            <Text style={styles.itemName} numberOfLines={1}>{item.name}</Text>
+                            <Text style={styles.itemSub}>{item.untilLabel}</Text>
+                        </View>
+                        <TouchableOpacity onPress={() => resumeAlert(item.entity_id)} disabled={savingEntityId === item.entity_id}>
+                            <Text style={styles.widgetAdd}>{savingEntityId === item.entity_id ? '…' : 'Alert again'}</Text>
+                        </TouchableOpacity>
+                    </View>
+                ))}
+            </View>
+
+            <View style={styles.section}>
+                <Text style={styles.sectionHeader}>Remind again</Text>
+                <Text style={styles.entityIntro}>
+                    How long to wait before reminding you that a door, lock, or the garage is still open while the house is armed.
+                </Text>
+                {renderDelay('alert_armed_reminder_ms', armedReminderMin, setArmedReminderMin)}
+            </View>
+        </ScrollView>
+    );
+
     const renderAccount = () => {
         const activeAccount = savedAccounts.find((a) => a.id === activeAccountId);
         return (
@@ -1070,7 +1749,7 @@ function SettingsView({
             <View style={styles.section}>
                 <Text style={styles.sectionHeader}>Signed in as</Text>
                 <View style={styles.profileBlock}>
-                    <Text style={styles.profileName}>{displayName}</Text>
+                    <Text style={styles.profileName} disableTranslation>{displayName}</Text>
                     <Text style={styles.profileRole}>{activeAccount?.profileName || roleName || 'User'}</Text>
                 </View>
             </View>
@@ -1108,7 +1787,7 @@ function SettingsView({
 
                                     <View style={styles.accountMeta}>
                                         <View style={styles.accountNameRow}>
-                                            <Text style={styles.accountName} numberOfLines={1}>
+                                            <Text style={styles.accountName} numberOfLines={1} disableTranslation>
                                                 {displayLabel}
                                             </Text>
                                             {isActive && (
@@ -1117,7 +1796,7 @@ function SettingsView({
                                                 </View>
                                             )}
                                         </View>
-                                        <Text style={styles.accountSub} numberOfLines={1}>
+                                        <Text style={styles.accountSub} numberOfLines={1} disableTranslation>
                                             {account.username}
                                             {account.profileName ? `  ·  ${account.profileName}` : ''}
                                         </Text>
@@ -1169,10 +1848,13 @@ function SettingsView({
                     <View style={styles.section}>
                         <Text style={styles.sectionHeader}>Signed in as</Text>
                         <View style={styles.profileBlock}>
-                            <Text style={styles.profileName}>{displayName}</Text>
+                            <Text style={styles.profileName} disableTranslation>{displayName}</Text>
                             <Text style={styles.profileRole}>{roleName || 'User'}</Text>
                             <Text style={styles.restrictedHint}>Settings are restricted for this role.</Text>
                         </View>
+                    </View>
+                    <View style={styles.section}>
+                        <LanguageSetting />
                     </View>
                     <View style={styles.section}>
                         {logoutButton}
@@ -1183,6 +1865,7 @@ function SettingsView({
             <View style={styles.tabs} collapsable={false}>
                 {[
                     { id: 'general', label: 'General' },
+                    { id: 'notifications', label: 'Notifications' },
                     /* Not used right now — re-enable by uncommenting these tabs.
                     { id: 'areas', label: 'Areas' },
                     { id: 'entities', label: 'Entities' },
@@ -1223,6 +1906,7 @@ function SettingsView({
 
             <View style={styles.content} collapsable={false}>
                 {activeTab === 'general' && renderGeneralSettings()}
+                {activeTab === 'notifications' && renderNotifications()}
                 {/* Not used right now — re-enable by uncommenting these along with their tabs above.
                 {activeTab === 'areas' && (selectedArea ? renderAreaDetails() : renderAreaList())}
                 {activeTab === 'entities' && renderEntitiesList()}
@@ -1301,6 +1985,136 @@ const styles = StyleSheet.create({
         zIndex: 2,
         elevation: 2,
     },
+    entitySwitchRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginBottom: 4,
+    },
+    entitySearch: {
+        marginTop: 8,
+        marginBottom: 8,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.1)',
+        backgroundColor: 'rgba(255,255,255,0.05)',
+        color: Colors.text,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        fontSize: 14,
+    },
+    alertGroupLabel: {
+        color: Colors.textDim,
+        fontSize: 11,
+        fontFamily: CF.semibold,
+        letterSpacing: 0.6,
+        textTransform: 'uppercase',
+        marginTop: 10,
+        marginBottom: 4,
+    },
+    entityIntro: {
+        color: Colors.textDim,
+        fontSize: 13,
+        lineHeight: 18,
+        marginTop: 4,
+    },
+    entityFilters: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 8,
+        marginBottom: 12,
+    },
+    entityFilter: {
+        paddingHorizontal: 12,
+        paddingVertical: 7,
+        borderRadius: 999,
+        backgroundColor: 'rgba(255,255,255,0.05)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.08)',
+    },
+    entityFilterOn: {
+        backgroundColor: 'rgba(3,169,244,0.18)',
+        borderColor: Colors.primary,
+    },
+    entityFilterText: {
+        color: Colors.textDim,
+        fontSize: 12,
+        fontFamily: CF.semibold,
+    },
+    entityFilterTextOn: {
+        color: '#fff',
+    },
+    entityCard: {
+        backgroundColor: 'rgba(255,255,255,0.04)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.08)',
+        borderRadius: 16,
+        padding: 12,
+        marginBottom: 10,
+    },
+    entityCardMuted: {
+        opacity: 0.72,
+    },
+    entityCardTop: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+    },
+    entityIcon: {
+        width: 36,
+        height: 36,
+        borderRadius: 12,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    entityCardText: {
+        flex: 1,
+        minWidth: 0,
+    },
+    entityCardName: {
+        color: Colors.text,
+        fontSize: 15,
+        fontFamily: CF.semibold,
+    },
+    entityCardMeta: {
+        color: Colors.textDim,
+        fontSize: 12,
+        marginTop: 2,
+    },
+    entityCardActions: {
+        flexDirection: 'row',
+        gap: 8,
+        marginTop: 12,
+    },
+    entityPill: {
+        flex: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+        minHeight: 36,
+        borderRadius: 10,
+        backgroundColor: 'rgba(255,255,255,0.04)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.08)',
+    },
+    entityPillOn: {
+        backgroundColor: 'rgba(3,169,244,0.16)',
+        borderColor: 'rgba(3,169,244,0.55)',
+    },
+    entityPillDanger: {
+        backgroundColor: 'rgba(239,83,80,0.16)',
+        borderColor: 'rgba(239,83,80,0.55)',
+    },
+    entityPillDisabled: {
+        opacity: 0.45,
+    },
+    entityPillText: {
+        color: Colors.textDim,
+        fontSize: 12,
+        fontFamily: CF.semibold,
+    },
+    entityPillTextOn: {
+        color: '#fff',
+    },
     tab: {
         flex: 1,
         minHeight: 44,
@@ -1341,6 +2155,100 @@ const styles = StyleSheet.create({
         paddingVertical: 16,
         borderBottomWidth: 1,
         borderBottomColor: 'rgba(255,255,255,0.05)',
+    },
+    widgetHint: {
+        color: Colors.textDim,
+        fontSize: 13,
+        lineHeight: 18,
+        marginBottom: 8,
+    },
+    widgetCount: {
+        color: Colors.textDim,
+        fontSize: 12,
+        fontFamily: CF.semibold,
+        marginBottom: 8,
+    },
+    widgetSelected: {
+        borderRadius: 12,
+        backgroundColor: 'rgba(255,255,255,0.03)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.06)',
+        paddingHorizontal: 12,
+        marginBottom: 4,
+    },
+    widgetRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingVertical: 12,
+        borderBottomWidth: 1,
+        borderBottomColor: 'rgba(255,255,255,0.05)',
+    },
+    widgetEntity: {
+        color: Colors.textDim,
+        fontSize: 11,
+        marginTop: 2,
+    },
+    widgetRowText: {
+        flex: 1,
+        paddingRight: 12,
+    },
+    widgetOrder: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        marginRight: 8,
+    },
+    widgetIconGrid: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 8,
+        paddingBottom: 12,
+    },
+    widgetFilters: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 8,
+        marginBottom: 8,
+    },
+    widgetFilter: {
+        paddingHorizontal: 12,
+        paddingVertical: 7,
+        borderRadius: 999,
+        backgroundColor: 'rgba(255,255,255,0.05)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.08)',
+    },
+    widgetFilterOn: {
+        backgroundColor: 'rgba(3,169,244,0.18)',
+        borderColor: Colors.primary,
+    },
+    widgetFilterText: {
+        color: Colors.textDim,
+        fontSize: 12,
+        fontFamily: CF.semibold,
+    },
+    widgetFilterTextOn: {
+        color: '#fff',
+    },
+    widgetResultList: {
+        maxHeight: 280,
+        borderRadius: 12,
+        backgroundColor: 'rgba(255,255,255,0.03)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.06)',
+    },
+    widgetResultContent: {
+        paddingHorizontal: 12,
+    },
+    widgetAdd: {
+        color: Colors.primary,
+        fontSize: 14,
+        fontFamily: CF.semibold,
+    },
+    widgetRemove: {
+        color: '#f59e0b',
+        fontSize: 14,
+        fontFamily: CF.semibold,
     },
     itemInfo: {
         flexDirection: 'row',
@@ -1391,6 +2299,79 @@ const styles = StyleSheet.create({
     },
     reminderChipTextActive: {
         color: '#fff',
+    },
+    alertLevelRow: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: 12,
+        paddingVertical: 10,
+        paddingHorizontal: 4,
+    },
+    levelDot: {
+        width: 14,
+        height: 14,
+        borderRadius: 7,
+        marginTop: 4,
+    },
+    notifTabRow: {
+        flexDirection: 'row',
+        gap: 8,
+        marginBottom: 14,
+        backgroundColor: 'rgba(255,255,255,0.04)',
+        borderRadius: 12,
+        padding: 4,
+    },
+    notifTabBtn: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+        paddingVertical: 8,
+        borderRadius: 9,
+    },
+    notifTabBtnActive: {
+        backgroundColor: Colors.primary,
+    },
+    notifTabText: {
+        color: Colors.textDim,
+        fontSize: 12,
+        fontFamily: CF.semibold,
+    },
+    notifTabTextActive: {
+        color: '#fff',
+    },
+    intercomPeopleList: {
+        maxHeight: 280,
+        marginTop: 4,
+    },
+    intercomRecipientRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingVertical: 8,
+        paddingHorizontal: 10,
+        borderRadius: 10,
+        backgroundColor: 'rgba(255,255,255,0.03)',
+    },
+    intercomToggle: {
+        width: 42,
+        height: 24,
+        borderRadius: 12,
+        backgroundColor: 'rgba(255,255,255,0.12)',
+        padding: 2,
+        justifyContent: 'center',
+    },
+    intercomToggleOn: {
+        backgroundColor: Colors.primary,
+    },
+    intercomToggleKnob: {
+        width: 20,
+        height: 20,
+        borderRadius: 10,
+        backgroundColor: '#fff',
+    },
+    intercomToggleKnobOn: {
+        transform: [{ translateX: 18 }],
     },
     stateText: {
         color: Colors.textDim,
@@ -1452,6 +2433,16 @@ const styles = StyleSheet.create({
         fontSize: 18,
         fontWeight: 'bold',
         marginBottom: 12,
+    },
+    collapseHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        marginBottom: 12,
+    },
+    collapseTitle: {
+        marginBottom: 0,
+        flex: 1,
     },
     modelSelector: {
         flexDirection: 'row',
@@ -1659,6 +2650,32 @@ const styles = StyleSheet.create({
         color: Colors.error,
         fontSize: 12,
         fontFamily: CF.semibold,
+    },
+    langChoices: {
+        flexDirection: 'row',
+        gap: 8,
+        marginStart: 52,
+        marginTop: 12,
+    },
+    langChoice: {
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.08)',
+        backgroundColor: 'rgba(255,255,255,0.05)',
+    },
+    langChoiceOn: {
+        backgroundColor: 'rgba(137,71,202,0.25)',
+        borderColor: Colors.primary,
+    },
+    langChoiceText: {
+        color: Colors.textDim,
+        fontSize: 14,
+        fontFamily: CF.semibold,
+    },
+    langChoiceTextOn: {
+        color: '#fff',
     },
 });
 

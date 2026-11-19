@@ -91,7 +91,13 @@ export function getSelectedAreasForDashboard(registryAreas = [], badgeConfig = n
         .filter((sa) => sa?.area_id)
         .map((sa) => {
             const reg = allAreas.find((ra) => ra.area_id === sa.area_id);
-            return reg ? { ...reg, ...sa } : { ...sa };
+            if (!reg) return { ...sa };
+            return {
+                ...reg,
+                ...sa,
+                name: sa.name || reg.name,
+                picture: reg.picture || sa.picture || null,
+            };
         });
 }
 

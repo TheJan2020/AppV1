@@ -2,16 +2,20 @@
   "expo": {
     "name": "Primewave",
     "slug": "ha-app",
-    "version": "1.1.13",
+    "version": "1.1.14",
     "orientation": "default",
     "icon": "./assets/app-icon.png",
     "userInterfaceStyle": "light",
     "ios": {
       "bundleIdentifier": "ai.primewave.app",
-      "buildNumber": "106",
+      "buildNumber": "128",
+      "appleTeamId": "UMR9T8B9WZ",
       "supportsTablet": true,
       "entitlements": {
-        "aps-environment": "production"
+        "aps-environment": "production",
+        "com.apple.security.application-groups": [
+          "group.ai.primewave.app.widget"
+        ]
       },
       "infoPlist": {
         "NSMicrophoneUsageDescription": "Primewave needs the microphone to talk with the door intercom and with Butler, your voice assistant.",
@@ -35,7 +39,7 @@
         "backgroundColor": "#4B2FA8"
       },
       "softwareKeyboardLayoutMode": "pan",
-      "versionCode": 16,
+      "versionCode": 17,
       "permissions": [
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT",
@@ -98,9 +102,16 @@
         }
       ],
       "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Primewave uses a photo you choose as the icon on a Lock Screen control."
+        }
+      ],
       "expo-asset",
       "./plugins/withAndroidAppName.js",
-      "./plugins/withIntercomVoip.js"
+      "./plugins/withIntercomVoip.js",
+      "./plugins/withSceneWidget.js"
     ],
     "extra": {
       "router": {},

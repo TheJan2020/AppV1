@@ -1060,7 +1060,7 @@ export default function Login() {
                                     </View>
                                 )}
                             </View>
-                            <Text style={styles.profileUrl} numberOfLines={1}>{item.adminUrl || item.dashboardUrl || item.haUrl}</Text>
+                            <Text style={styles.profileUrl} numberOfLines={1} disableTranslation>{item.adminUrl || item.dashboardUrl || item.haUrl}</Text>
                         </View>
 
                         <View style={styles.profileActions}>
@@ -1315,7 +1315,7 @@ export default function Login() {
                                                         </View>
                                                     )}
                                                 </View>
-                                                <Text style={styles.profileUrl} numberOfLines={1}>
+                                                <Text style={styles.profileUrl} numberOfLines={1} disableTranslation>
                                                     {item.adminUrl || item.dashboardUrl || item.haUrl}
                                                 </Text>
                                             </View>

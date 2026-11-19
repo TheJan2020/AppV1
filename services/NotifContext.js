@@ -17,6 +17,8 @@ function parseResponse(response) {
         title: content.title || '',
         body: content.body || '',
         category: data.category || data.type || '',
+        level: data.level || '',
+        entityId: String(data.entity_id || data.entityId || ''),
         timestamp: Date.now(),
         data,
         type: data.type || '',

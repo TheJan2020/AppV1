@@ -193,3 +193,24 @@ export const getHaToken = async () => {
         return null;
     }
 };
+
+/**
+ * Retrieves the Home Assistant base URL (NOT the admin backend URL) for the
+ * active profile — i.e. where to call HA's own REST API (/api/states,
+ * /api/services/...) directly from the device using the user's own haToken.
+ * Prefers the live (https) URL, falls back to local.
+ */
+export const getHaUrl = async () => {
+    try {
+        const activeProfileId = await SecureStore.getItemAsync(SETTINGS_KEY_ACTIVE_PROFILE);
+        if (!activeProfileId) return null;
+        const profiles = await loadHaProfiles();
+        const activeProfile = profiles.find(p => p.id === activeProfileId);
+        if (!activeProfile) return null;
+        const ep = endpointsFromProfile(activeProfile);
+        return ep.startHaUrl || null;
+    } catch (error) {
+        console.error('[Storage] Error retrieving HA URL:', error);
+        return null;
+    }
+};

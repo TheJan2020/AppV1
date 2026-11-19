@@ -14,6 +14,13 @@
 
 import { useState, useCallback, useEffect, useRef } from 'react';
 
+function levelFromCategory(category) {
+    const cat = String(category || '').toLowerCase();
+    if (cat === 'security' || cat === 'intrusion') return 'red';
+    if (cat === 'garage' || cat === 'activity' || cat === 'energy') return 'green';
+    return 'yellow';
+}
+
 export default function useNotifications(adminUrl, haToken, { enabled = false } = {}) {
     const [notifications, setNotifications] = useState([]);
     const [unreadCount,   setUnreadCount]   = useState(0);
@@ -37,22 +44,16 @@ export default function useNotifications(adminUrl, haToken, { enabled = false } 
         const hdrs = getHeaders();
 
         Promise.allSettled([
-            fetch(`${base}/api/notifications/history`, { headers: hdrs }).then(r => r.json()),
-            fetch(`${base}/api/notifications/log`,     { headers: hdrs }).then(r => r.json()),
-        ]).then(([histResult, logResult]) => {
-            // Source 1 — EntityHistory
-            const histItems = (histResult.status === 'fulfilled' && histResult.value?.success)
-                ? (histResult.value.notifications || []).map(n => ({ ...n, source: 'history' }))
-                : [];
-
-            // Source 2 — notifications-log.json (lock/sensor push alerts)
+            fetch(`${base}/api/notifications/log`, { headers: hdrs }).then(r => r.json()),
+        ]).then(([logResult]) => {
             const logItems = (logResult.status === 'fulfilled' && logResult.value?.success)
                 ? (logResult.value.notifications || []).map((n, i) => ({
                     id:        `log_${n.timestamp}_${i}`,
-                    entity_id: null,
+                    entity_id: n.entity_id || null,
                     title:     n.title    || '',
                     body:      n.body     || '',
-                    category:  n.category || 'lock',
+                    category:  n.category || 'default',
+                    level:     n.level || levelFromCategory(n.category),
                     timestamp: n.timestamp,
                     read:      false,
                     unread:    true,
@@ -60,15 +61,8 @@ export default function useNotifications(adminUrl, haToken, { enabled = false } 
                   }))
                 : [];
 
-            // Merge & sort newest first — deduplicate by id
-            const seen = new Set();
-            const merged = [...logItems, ...histItems]
-                .filter(n => { if (seen.has(n.id)) return false; seen.add(n.id); return true; })
-                .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
-                .slice(0, 150);
-
-            setNotifications(merged);
-            setUnreadCount(merged.filter(n => n.unread).length);
+            setNotifications(logItems.slice(0, 150));
+            setUnreadCount(logItems.filter(n => n.unread).length);
         });
     }, []);
 
@@ -77,15 +71,18 @@ export default function useNotifications(adminUrl, haToken, { enabled = false } 
         if (!enabled) return;
         if (!adminUrl || !haToken) return;
         fetchNotifications();
+        const timer = setInterval(fetchNotifications, 30000);
+        return () => clearInterval(timer);
     }, [enabled, adminUrl, haToken, fetchNotifications]);
 
     // ── Optimistic add (foreground socket events appear instantly) ────────────
-    const addNotification = useCallback((title, body, category = 'default') => {
+    const addNotification = useCallback((title, body, category = 'default', level) => {
         const newItem = {
             id:        `local_${Date.now()}`,
             title:     title    || '',
             body:      body     || '',
             category:  category || 'default',
+            level:     level || levelFromCategory(category),
             entity_id: null,
             read:      false,
             unread:    true,

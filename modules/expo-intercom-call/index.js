@@ -79,6 +79,31 @@ export default {
             // Expo Go
         }
     },
+    prepareBridgeAudio: (url) => {
+        try {
+            const native = getNative();
+            if (typeof native.prepareBridgeAudio !== 'function') return false;
+            native.prepareBridgeAudio(String(url || ''));
+            return true;
+        } catch {
+            return false;
+        }
+    },
+    startBridgeAudio: (url) => {
+        try {
+            getNative().startBridgeAudio?.(String(url || ''));
+            return true;
+        } catch {
+            return false;
+        }
+    },
+    stopBridgeAudio: () => {
+        try {
+            getNative().stopBridgeAudio?.();
+        } catch {
+            // Expo Go / older binary
+        }
+    },
     addListener: (event, listener) => {
         try {
             return getEmitter().addListener(event, listener);

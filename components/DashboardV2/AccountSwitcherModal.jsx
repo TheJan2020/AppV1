@@ -117,15 +117,15 @@ export default function AccountSwitcherModal({
                                                 <UserRound size={18} color="#fff" />
                                             </View>
                                             <View style={styles.meta}>
-                                                <Text style={styles.name} numberOfLines={1}>
+                                                <Text style={styles.name} numberOfLines={1} disableTranslation>
                                                     {capitalizeWords(account.name)}
                                                 </Text>
-                                                <Text style={styles.detail} numberOfLines={1}>
+                                                <Text style={styles.detail} numberOfLines={1} disableTranslation>
                                                     {account.username}
                                                     {account.profileName ? ` · ${account.profileName}` : ''}
                                                 </Text>
                                                 {!!account.haUrl && (
-                                                    <Text style={styles.host} numberOfLines={1}>
+                                                    <Text style={styles.host} numberOfLines={1} disableTranslation>
                                                         {String(account.haUrl).replace(/^https?:\/\//i, '')}
                                                     </Text>
                                                 )}

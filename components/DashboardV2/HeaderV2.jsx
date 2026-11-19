@@ -78,7 +78,7 @@ function HeaderV2({ weather, cityName, userName, humidity, indoorTemp, onBellPre
                 >
                     <Text style={styles.greeting}>{getGreeting()}</Text>
                     <View style={styles.nameSkew}>
-                        <Text style={styles.name}>{displayName}</Text>
+                        <Text style={styles.name} disableTranslation={!!userName}>{displayName}</Text>
                     </View>
                     {!!loadHint && (
                         <Text style={styles.loadHint} numberOfLines={1}>{loadHint}</Text>

@@ -17,7 +17,7 @@
  */
 
 import { View, Text, StyleSheet, TouchableOpacity, Modal, ScrollView, Switch, ActivityIndicator } from 'react-native';
-import { Edit2, ChevronUp, ChevronDown, X, Check, Lock, DoorOpen } from 'lucide-react-native';
+import { Edit2, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, X, Check, Lock, DoorOpen } from 'lucide-react-native';
 import { GestureDetector, Gesture } from 'react-native-gesture-handler';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, {
@@ -346,6 +346,7 @@ export function LockPill({ name, isUnlocked, isLocking, isUnlocking, isPassage, 
 // ─────────────────────────────────────────────────────────────────────────────
 function GaragePill({
     name, isOpen, isOpening, isClosing, onControl, focusKey, travelMs = TRAVEL_MS,
+    openStyle = 'up',
     // Lifted transit state — survives key-based remounts (screen navigation)
     savedTransit,       // { direction: 'opening'|'closing', startedAt: number } | null
     onTransitStart,     // (direction, startedAt) => void
@@ -413,6 +414,8 @@ function GaragePill({
     const maxTravelSV       = useSharedValue(0);
     const progress          = useSharedValue(0);
     const arrowY            = useSharedValue(0);
+    const arrowX            = useSharedValue(0);
+    const opensFromMiddle   = openStyle === 'middle';
     const hasSnappedRef     = useRef(false);
     const widthRef          = useRef(0);
 
@@ -464,25 +467,44 @@ function GaragePill({
             progress.value = withTiming(1, { duration: travelMs });
 
             const fromUser = userInitiatedRef.current;
-            const dist = (goingUp ? -1 : 1) * (fromUser ? ARROW_BOUNCE_USER : ARROW_BOUNCE_EXTERNAL);
             const bounceMs = fromUser ? ARROW_BOUNCE_MS_USER : ARROW_BOUNCE_MS_EXTERNAL;
-            arrowY.value = 0;
-            arrowY.value = withRepeat(
-                withSequence(
-                    withTiming(dist, { duration: bounceMs }),
-                    withTiming(0, { duration: bounceMs }),
-                ),
-                -1,
-                false,
-            );
+            if (opensFromMiddle) {
+                cancelAnimation(arrowY);
+                arrowY.value = 0;
+                const spread = (goingUp ? 1 : -1) * (fromUser ? 10 : 5);
+                arrowX.value = 0;
+                arrowX.value = withRepeat(
+                    withSequence(
+                        withTiming(spread, { duration: bounceMs }),
+                        withTiming(0, { duration: bounceMs }),
+                    ),
+                    -1,
+                    false,
+                );
+            } else {
+                cancelAnimation(arrowX);
+                arrowX.value = 0;
+                const dist = (goingUp ? -1 : 1) * (fromUser ? ARROW_BOUNCE_USER : ARROW_BOUNCE_EXTERNAL);
+                arrowY.value = 0;
+                arrowY.value = withRepeat(
+                    withSequence(
+                        withTiming(dist, { duration: bounceMs }),
+                        withTiming(0, { duration: bounceMs }),
+                    ),
+                    -1,
+                    false,
+                );
+            }
         } else {
             cancelAnimation(progress);
             cancelAnimation(arrowY);
+            cancelAnimation(arrowX);
             progress.value = withTiming(0, { duration: 400 });
             arrowY.value   = withTiming(0, { duration: 150 });
+            arrowX.value   = withTiming(0, { duration: 150 });
             userInitiatedRef.current = false;
         }
-    }, [inTransit, goingUp]);
+    }, [inTransit, goingUp, opensFromMiddle]);
 
     const startTransit = (direction) => {
         userInitiatedRef.current = true;
@@ -552,9 +574,25 @@ function GaragePill({
         return { opacity: p };
     });
 
+    const openingSV = useSharedValue(goingUp ? 1 : 0);
+    useEffect(() => {
+        openingSV.value = goingUp ? 1 : 0;
+    }, [goingUp, openingSV]);
+
     const arrowAnimStyle = useAnimatedStyle(() => ({
         transform: [{ translateY: arrowY.value }],
     }));
+    const slabStyle = useAnimatedStyle(() => ({
+        transform: [{ translateY: (openingSV.value > 0 ? -1 : 1) * progress.value * 16 }],
+    }));
+    const middleLeftStyle = useAnimatedStyle(() => {
+        const spread = (openingSV.value > 0 ? progress.value : 1 - progress.value) * 18;
+        return { transform: [{ translateX: -spread }] };
+    });
+    const middleRightStyle = useAnimatedStyle(() => {
+        const spread = (openingSV.value > 0 ? progress.value : 1 - progress.value) * 18;
+        return { transform: [{ translateX: spread }] };
+    });
 
     const progressBarStyle = useAnimatedStyle(() => ({
         width: progress.value * Math.max(pillW - PAD * 2, 0),
@@ -583,12 +621,21 @@ function GaragePill({
 
                 {inTransit ? (
                     <View style={styles.garageTransitCenter} pointerEvents="none">
-                        <Animated.View style={arrowAnimStyle}>
-                            {goingUp
-                                ? <ChevronUp   size={30} color={transitColor} strokeWidth={2.5} />
-                                : <ChevronDown size={30} color={transitColor} strokeWidth={2.5} />
-                            }
-                        </Animated.View>
+                        {opensFromMiddle ? (
+                            <View style={styles.middleDoors}>
+                                <Animated.View style={[styles.doorLeaf, { backgroundColor: transitColor }, middleLeftStyle]} />
+                                <Animated.View style={[styles.doorLeaf, { backgroundColor: transitColor }, middleRightStyle]} />
+                            </View>
+                        ) : (
+                            <Animated.View style={[styles.doorSlab, { borderColor: transitColor }, slabStyle]}>
+                                <Animated.View style={arrowAnimStyle}>
+                                    {goingUp
+                                        ? <ChevronUp size={22} color={transitColor} strokeWidth={2.5} />
+                                        : <ChevronDown size={22} color={transitColor} strokeWidth={2.5} />
+                                    }
+                                </Animated.View>
+                            </Animated.View>
+                        )}
                     </View>
                 ) : (
                     <>
@@ -865,7 +912,7 @@ function EditModal({
                                         <EntityRow
                                             key={cover.entity_id}
                                             entity_id={cover.entity_id}
-                                            name={getName(cover.entity_id)}
+                                            name={cover.name || getName(cover.entity_id)}
                                             isSelected={localCovers.includes(cover.entity_id)}
                                             onToggle={toggleCover}
                                         />
@@ -1215,6 +1262,7 @@ export default function HomeAccess({
                                     isOpening={item.data.isOpening}
                                     isClosing={item.data.isClosing}
                                     travelMs={item.data.garageDurationMs || TRAVEL_MS}
+                                    openStyle={item.data.garageOpenStyle || 'up'}
                                     savedTransit={garageTransits[item.data.entity_id] || null}
                                     onTransitStart={(direction, startedAt) =>
                                         handleTransitStart(item.data.entity_id, direction, startedAt)
@@ -1303,6 +1351,34 @@ const styles = StyleSheet.create({
         ...StyleSheet.absoluteFillObject,
         justifyContent: 'center',
         alignItems: 'center',
+    },
+    middleArrows: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 18,
+    },
+    middleDoors: {
+        width: 56,
+        height: 28,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    doorLeaf: {
+        width: 12,
+        height: 26,
+        borderRadius: 3,
+        marginHorizontal: 2,
+    },
+    doorSlab: {
+        width: 44,
+        height: 28,
+        borderRadius: 8,
+        borderWidth: 1.5,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(255,255,255,0.04)',
     },
     pillLabel: {
         color: '#ededf5',

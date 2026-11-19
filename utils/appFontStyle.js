@@ -1,7 +1,18 @@
 import { Platform, StyleSheet } from 'react-native';
 import { CF } from './typography';
+import { getLanguage } from './languageStore';
 
 const CLASH_FACES = new Set(Object.values(CF));
+
+const ARABIC_FACE_BY_CLASH = {
+    [CF.extralight]: 'Cairo-Regular',
+    [CF.light]: 'Cairo-Regular',
+    [CF.regular]: 'Cairo-Regular',
+    [CF.medium]: 'Cairo-Medium',
+    [CF.semibold]: 'Cairo-SemiBold',
+    [CF.bold]: 'Cairo-Bold',
+};
+const ARABIC_FACES = new Set(Object.values(ARABIC_FACE_BY_CLASH));
 
 function faceForWeight(weight) {
     const w = String(weight ?? '').toLowerCase();
@@ -24,24 +35,32 @@ function faceForWeight(weight) {
  * Leaves explicit non-Clash families (e.g. monospace) untouched.
  */
 export function resolveAppFontStyle(style) {
-    if (style == null || style === false) return { fontFamily: CF.regular };
+    const arabic = getLanguage() === 'ar';
+    if (style == null || style === false) {
+        return { fontFamily: arabic ? 'Cairo-Regular' : CF.regular };
+    }
 
     const flat = StyleSheet.flatten(style) || {};
     const existing = flat.fontFamily;
 
-    if (existing && !CLASH_FACES.has(existing)) {
+    if (existing && !CLASH_FACES.has(existing) && !ARABIC_FACES.has(existing)) {
         return style;
     }
 
-    const fontFamily = existing && CLASH_FACES.has(existing)
-        ? existing
-        : faceForWeight(flat.fontWeight);
+    const weightFace = faceForWeight(flat.fontWeight);
+    const fontFamily = arabic
+        ? (ARABIC_FACE_BY_CLASH[existing] || ARABIC_FACE_BY_CLASH[weightFace] || 'Cairo-Regular')
+        : (existing && CLASH_FACES.has(existing) ? existing : weightFace);
 
     const next = { ...flat, fontFamily };
     delete next.fontWeight;
-    // Clash files are upright only. Android falls back to the system font if italic is set.
-    if (Platform.OS === 'android') {
+    // Clash and Cairo files are upright only. Android falls back to the system font if italic is set.
+    if (arabic || Platform.OS === 'android') {
         delete next.fontStyle;
+    }
+    if (arabic) {
+        if (next.textAlign === 'left') next.textAlign = 'right';
+        else if (next.textAlign === 'right') next.textAlign = 'left';
     }
     return next;
 }

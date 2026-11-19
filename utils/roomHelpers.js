@@ -10,6 +10,7 @@ import { inferCoverLayer, findCoverMapping, isMasterCover } from './coverWindows
 import { findLinkedRemote } from './tvRemote';
 import { attachAcPowerSwitches } from './acPowerSwitch';
 import { sortByNaturalName } from './naturalSort';
+import { haEntityDisplayName } from './haEntityName';
 
 export function isMusicAssistantMediaPlayer(re, stateObj, musicAssistantConfigEntryIds = null) {
     const ids =
@@ -120,6 +121,44 @@ export function resolveEntityAreaId(re, deviceAreaById) {
     return null;
 }
 
+/** Admin showInApp: 1 show, 0 hide. Empty hides sensors and shows other devices. */
+export function isShownToLayUser(entityId, row) {
+    const flag = row?.showInApp;
+    if (flag === 1 || flag === true || flag === '1') return true;
+    if (flag === 0 || flag === false || flag === '0') return false;
+    const id = String(entityId || '');
+    if (id.startsWith('sensor.') || id.startsWith('binary_sensor.')) return false;
+    return true;
+}
+
+export function explicitVisibilityRows(entities) {
+    if (!Array.isArray(entities)) return [];
+    const out = [];
+    for (const row of entities) {
+        if (!row?.entity_id) continue;
+        if (row.showInApp === 1 || row.showInApp === true || row.showInApp === '1') {
+            out.push({ entity_id: row.entity_id, showInApp: 1 });
+        } else if (row.showInApp === 0 || row.showInApp === false || row.showInApp === '0') {
+            out.push({ entity_id: row.entity_id, showInApp: 0 });
+        }
+    }
+    return out;
+}
+
+function visibilityMap(sensorMappings, visibilityRows) {
+    const map = new Map();
+    const add = (list) => {
+        for (const row of Array.isArray(list) ? list : []) {
+            if (!row?.entity_id) continue;
+            const prev = map.get(row.entity_id);
+            map.set(row.entity_id, prev ? { ...prev, ...row } : row);
+        }
+    };
+    add(sensorMappings);
+    add(visibilityRows);
+    return map;
+}
+
 export const getRoomEntities = (
     room,
     registryDevices = [],
@@ -130,6 +169,7 @@ export const getRoomEntities = (
     mediaMappings = [],
     musicAssistantConfigEntryIds = null,
     climateMappings = [],
+    visibilityRows = [],
 ) => {
     if (!room) {
         return {
@@ -155,8 +195,10 @@ export const getRoomEntities = (
     const safeCoverMappings = Array.isArray(coverMappings) ? coverMappings : [];
     const safeMediaMappings = Array.isArray(mediaMappings) ? mediaMappings : [];
     const safeClimateMappings = Array.isArray(climateMappings) ? climateMappings : [];
+    const shownById = visibilityMap(safeSensorMappings, visibilityRows);
 
     const deviceAreaById = buildDeviceAreaMap(safeRegistryDevices);
+    const deviceById = new Map(safeRegistryDevices.map((device) => [device.id, device]));
 
     /**
      * Room membership follows Home Assistant **Areas** (Settings → Areas & Zones → Areas),
@@ -167,16 +209,21 @@ export const getRoomEntities = (
      */
     const potentialEntities = safeRegistryEntities.filter(re => {
         if (resolveEntityAreaId(re, deviceAreaById) !== room.area_id) return false;
-        // Filter out disabled, hidden, and non-user-facing entities (matches HA frontend behavior)
         if (re.disabled_by) return false;
-        if (re.hidden_by) return false;
-        if (re.entity_category === 'config') return false;
-        if (re.entity_category === 'diagnostic') {
-            const stateObj = safeAllEntities.find(e => e.entity_id === re.entity_id);
-            const mapping = safeSensorMappings.find(m => m.entity_id === re.entity_id);
-            // Keep indoor temp/humidity sensors even when HA marks them diagnostic
-            if (!isRoomClimateSensor(re, stateObj, mapping?.sensorType || null)) return false;
+        const visibility = shownById.get(re.entity_id);
+        const flag = visibility?.showInApp;
+        const forcedShow = flag === 1 || flag === true || flag === '1';
+        // Explicit Show is the admin override for sensors HA marks hidden or diagnostic.
+        if (!forcedShow) {
+            if (re.hidden_by) return false;
+            if (re.entity_category === 'config') return false;
+            if (re.entity_category === 'diagnostic') {
+                const stateObj = safeAllEntities.find(e => e.entity_id === re.entity_id);
+                const mapping = safeSensorMappings.find(m => m.entity_id === re.entity_id);
+                if (!isRoomClimateSensor(re, stateObj, mapping?.sensorType || null)) return false;
+            }
         }
+        if (!isShownToLayUser(re.entity_id, visibility)) return false;
         return true;
     });
 
@@ -237,7 +284,12 @@ export const getRoomEntities = (
         return {
             ...reg,
             stateObj: stateObj || { state: 'unavailable', attributes: {} },
-            displayName: reg.name || reg.original_name || stateObj?.attributes?.friendly_name || reg.entity_id,
+            displayName: haEntityDisplayName({
+                entityId: reg.entity_id,
+                state: stateObj,
+                registryEntity: reg,
+                device: reg.device_id ? deviceById.get(reg.device_id) : null,
+            }),
             sensorType: inferSensorType(reg.entity_id, stateObj, mapping?.sensorType || null),
             coverType: coverMapping?.coverType || null,
             coverLayer: inferCoverLayer(reg.entity_id, coverMapping?.coverLayer),

@@ -4,8 +4,8 @@ import { Colors } from '../constants/Colors';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import ErrorBoundary from '../components/ErrorBoundary';
 import PurpleTopGlow from '../components/PurpleTopGlow';
-import { useEffect, useCallback } from 'react';
-import { LogBox, Dimensions, View } from 'react-native';
+import { useEffect, useCallback, useState } from 'react';
+import { LogBox, Dimensions, View, I18nManager } from 'react-native';
 import { useFonts } from 'expo-font';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { PushNotifProvider } from '../services/NotifContext';
@@ -17,6 +17,9 @@ import * as SplashScreen from 'expo-splash-screen';
 import * as SecureStore from 'expo-secure-store';
 import { preloadDashboardSnapshot } from '../utils/dashboardCache';
 import { loadHaProfiles } from '../utils/storage';
+import { bootstrapLanguage } from '../utils/language';
+import { getLanguage } from '../utils/languageStore';
+import { installAlertTranslation, loadTranslationCache } from '../utils/translate';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
@@ -57,10 +60,35 @@ export default function RootLayout() {
         'ClashDisplay-Medium':     require('../assets/fonts/ClashDisplay-Medium.otf'),
         'ClashDisplay-Semibold':   require('../assets/fonts/ClashDisplay-Semibold.otf'),
         'ClashDisplay-Bold':       require('../assets/fonts/ClashDisplay-Bold.otf'),
+        'Cairo-Regular':           require('../assets/fonts/Cairo-Regular.ttf'),
+        'Cairo-Medium':            require('../assets/fonts/Cairo-Medium.ttf'),
+        'Cairo-SemiBold':          require('../assets/fonts/Cairo-SemiBold.ttf'),
+        'Cairo-Bold':              require('../assets/fonts/Cairo-Bold.ttf'),
     });
+    const [languageReady, setLanguageReady] = useState(false);
 
     const onLayoutRootView = useCallback(() => {
         // Native splash stays up until the Lottie splash in index.jsx is painted.
+    }, []);
+
+    useEffect(() => {
+        let cancelled = false;
+        try {
+            installAlertTranslation();
+        } catch (e) {
+            console.log('[language] alert translation failed:', e?.message || e);
+        }
+        (async () => {
+            try {
+                await Promise.all([bootstrapLanguage(), loadTranslationCache()]);
+            } catch (e) {
+                console.log('[language] bootstrap failed:', e?.message || e);
+            }
+            if (!cancelled) setLanguageReady(true);
+        })();
+        return () => {
+            cancelled = true;
+        };
     }, []);
 
     useEffect(() => {
@@ -96,7 +124,7 @@ export default function RootLayout() {
         <PushNotifProvider>
             <ErrorBoundary>
                 <GestureHandlerRootView style={{ flex: 1 }} onLayout={onLayoutRootView}>
-                    {fontsLoaded ? (
+                    {fontsLoaded && languageReady ? (
                         <>
                             <StatusBar style="light" />
                             <Stack
@@ -106,12 +134,12 @@ export default function RootLayout() {
                                     },
                                     headerTintColor: Colors.text,
                                     headerTitleStyle: {
-                                        fontFamily: CF.bold,
+                                        fontFamily: getLanguage() === 'ar' ? 'Cairo-Bold' : CF.bold,
                                     },
                                     contentStyle: {
                                         backgroundColor: '#09091A',
                                     },
-                                    animation: 'slide_from_right',
+                                    animation: I18nManager.isRTL ? 'slide_from_left' : 'slide_from_right',
                                 }}
                             >
                                 <Stack.Screen name="index" options={{ headerShown: false }} />

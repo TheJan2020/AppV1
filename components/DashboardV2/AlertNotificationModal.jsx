@@ -23,6 +23,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { X } from 'lucide-react-native';
 import ModalBackdrop from '../ModalBackdrop';
 import { CF } from '../../utils/typography';
+import { QuietChoices } from './NotificationModal';
 
 // ── Category → accent colour (used for gradient tint only, no icon) ───────────
 function accentColor(category) {
@@ -53,7 +54,7 @@ function formatTime(iso) {
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
-function AlertNotificationModal({ visible, title, body, category = 'default', timestamp, onDismiss, onViewAll }) {
+function AlertNotificationModal({ visible, title, body, category = 'default', level, timestamp, entityId, onIgnore, onDismiss, onViewAll }) {
     const scaleAnim = useRef(new Animated.Value(0.85)).current;
     const opacityAnim = useRef(new Animated.Value(0)).current;
 
@@ -76,7 +77,9 @@ function AlertNotificationModal({ visible, title, body, category = 'default', ti
         ]).start(() => onDismiss?.());
     };
 
-    const accent = accentColor(category);
+    const named = String(level || '').toLowerCase();
+    const accent = named === 'red' ? '#ff3b30' : named === 'yellow' ? '#ffcc00' : named === 'green' ? '#34c759' : accentColor(category);
+    const heading = named === 'red' ? 'Red alert' : named === 'yellow' ? 'Yellow alert' : named === 'green' ? 'Green alert' : 'Alert';
 
     return (
         <Modal
@@ -105,7 +108,10 @@ function AlertNotificationModal({ visible, title, body, category = 'default', ti
                     </TouchableOpacity>
 
                     {/* Fixed heading */}
-                    <Text style={[styles.heading, { color: accent }]}>Security Alert</Text>
+                    <View style={styles.headingRow}>
+                        <View style={[styles.levelDot, { backgroundColor: accent }]} />
+                        <Text style={[styles.heading, { color: accent }]}>{heading}</Text>
+                    </View>
 
                     {/* Event name — what specifically triggered */}
                     {!!title && <Text style={styles.eventName}>{title}</Text>}
@@ -117,6 +123,8 @@ function AlertNotificationModal({ visible, title, body, category = 'default', ti
                     {!!timestamp && (
                         <Text style={styles.time}>{formatTime(timestamp)}</Text>
                     )}
+
+                    <QuietChoices entityId={entityId} onIgnore={onIgnore} compact />
 
                     {/* Buttons row */}
                     <View style={styles.btnRow}>
@@ -167,12 +175,22 @@ const styles = StyleSheet.create({
         borderRadius: 20,
         backgroundColor: 'rgba(255,255,255,0.06)',
     },
+    headingRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginBottom: 14,
+    },
+    levelDot: {
+        width: 12,
+        height: 12,
+        borderRadius: 6,
+    },
     heading: {
         fontSize: 13,
         fontFamily: CF.semibold,
         letterSpacing: 1.4,
         textTransform: 'uppercase',
-        marginBottom: 14,
         opacity: 0.9,
     },
     eventName: {

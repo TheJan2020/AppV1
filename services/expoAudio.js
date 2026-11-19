@@ -66,6 +66,17 @@ export function releaseAudioPlayer(player) {
     } catch (_) { /* ignore */ }
 }
 
+/** Drop the voice-call session so the microphone indicator turns off after hangup. */
+export async function releaseCallAudio() {
+    await setAudioModeAsync({
+        playsInSilentMode: true,
+        allowsRecording: false,
+        interruptionMode: 'mixWithOthers',
+        shouldRouteThroughEarpiece: false,
+        shouldPlayInBackground: false,
+    });
+}
+
 /** Speaker + voice-call audio mode. Uses the local PCM module when a native build is present. */
 export async function routeCallAudioToSpeaker() {
     await setAudioModeAsync({

@@ -15,6 +15,7 @@ import { cameraKey, cameraUsesHaFeed, cameraKeysMatch, camerasFromBackendPayload
 import * as SecureStore from 'expo-secure-store';
 import ModalBackdrop from '../ModalBackdrop';
 import CameraSensorOverlay, { buildEntityMap, resolveSensorIds } from './CameraSensorOverlay';
+import { endCameraWatch, pulseCameraWatch } from '../../services/cameraWatch';
 
 const COL_GAP = 10;
 const H_PAD = 40;
@@ -520,6 +521,30 @@ function HomeCameraStrip({
             return selected.some((item) => keys.some((k) => cameraKeysMatch(k, item)));
         });
     }, [frigateCameras, pickerCameras, effectiveSelected]);
+
+    // Being on the Home tab with cameras pinned there counts as watching those
+    // specific cameras — same "who's watching" signal the Cameras tab and the
+    // single-camera modal already send, scoped to just what's shown here.
+    useEffect(() => {
+        if (!live || !adminUrl || !cameras.length) return undefined;
+        let stopped = false;
+        const beat = () => {
+            cameras.forEach((cam) => {
+                pulseCameraWatch({ adminUrl, camera: cam, userId, userName: username }).catch(() => {});
+            });
+        };
+        beat();
+        const timer = setInterval(() => {
+            if (!stopped) beat();
+        }, 6000);
+        return () => {
+            stopped = true;
+            clearInterval(timer);
+            cameras.forEach((cam) => {
+                endCameraWatch({ adminUrl, camera: cam }).catch(() => {});
+            });
+        };
+    }, [live, adminUrl, cameras, userId, username]);
     return (
         <View style={styles.container}>
             <View style={styles.headerRow}>

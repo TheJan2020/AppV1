@@ -7,14 +7,15 @@ import { WebView } from 'react-native-webview';
  * picture plays forward and then jumps backward. This page reads the bytes
  * once and shows only the newest complete JPEG.
  */
-function liveHtml(streamUrl, headerObj) {
+function liveHtml(streamUrl, headerObj, fit) {
     const src = JSON.stringify(String(streamUrl));
     const hdr = JSON.stringify(headerObj || {});
+    const objectFit = fit === 'cover' ? 'cover' : 'contain';
     return `<!DOCTYPE html><html><head>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>
-html,body{margin:0;padding:0;background:#000;overflow:hidden;width:100%;height:100%}
-img{position:fixed;left:0;top:0;width:100vw;height:100vh;object-fit:contain;background:#000}
+html,body{margin:0;padding:0;background:#09091A;overflow:hidden;width:100%;height:100%}
+img{position:fixed;left:0;top:0;width:100vw;height:100vh;object-fit:${objectFit};object-position:center;background:#09091A;border:0;outline:0}
 </style>
 </head><body><img id="f" alt="">
 <script>
@@ -141,6 +142,7 @@ export default function HaCameraView({
     style,
     onFirstFrame,
     onFail,
+    contentFit = 'contain',
 }) {
     const auth = headers?.Authorization || '';
     const cookie = headers?.Cookie || '';
@@ -157,15 +159,17 @@ export default function HaCameraView({
         const headerObj = {};
         if (auth) headerObj.Authorization = auth;
         if (cookie) headerObj.Cookie = cookie;
-        return { html: liveHtml(stream, headerObj), baseUrl: originOf(stream) || base || undefined };
-    }, [url, haUrl, entityId, accessToken, auth, cookie]);
+        return { html: liveHtml(stream, headerObj, contentFit), baseUrl: originOf(stream) || base || undefined };
+    }, [url, haUrl, entityId, accessToken, auth, cookie, contentFit]);
 
     if (!source) return null;
 
     return (
         <WebView
             source={source}
-            style={style || StyleSheet.absoluteFill}
+            style={[style || StyleSheet.absoluteFill, { backgroundColor: 'transparent' }]}
+            containerStyle={{ backgroundColor: 'transparent' }}
+            opaque={false}
             scrollEnabled={false}
             bounces={false}
             pointerEvents="none"

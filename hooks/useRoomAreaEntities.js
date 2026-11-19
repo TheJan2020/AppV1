@@ -17,6 +17,7 @@ export function useRoomAreaEntities({
     mediaMappings = [],
     climateMappings = [],
     musicAssistantEntryIds = [],
+    visibilityRows = [],
     resolveDisplayName,
     badgeConfig = null,
     appRole = null,
@@ -70,6 +71,7 @@ export function useRoomAreaEntities({
             mediaMappings,
             musicAssistantEntryIds,
             climateMappings,
+            visibilityRows,
         ),
         [
             activeArea,
@@ -81,6 +83,7 @@ export function useRoomAreaEntities({
             mediaMappings,
             musicAssistantEntryIds,
             climateMappings,
+            visibilityRows,
         ],
     );
 

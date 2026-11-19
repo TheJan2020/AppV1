@@ -103,7 +103,7 @@ function RoomsList({
                             style={StyleSheet.absoluteFill}
                             contentFit="cover"
                             cachePolicy="memory-disk"
-                            recyclingKey={room.area_id}
+                            recyclingKey={`${room.area_id}:${room.picture || ''}`}
                         />
                         <View style={[
                             styles.darkOverlay,

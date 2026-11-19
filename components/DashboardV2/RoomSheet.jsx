@@ -30,6 +30,7 @@ export default function RoomSheet({
     badgeConfig = null,
     appRole = null,
     onCameraPress,
+    visibilityRows = [],
 }) {
     if (!room) return null;
 
@@ -61,6 +62,7 @@ export default function RoomSheet({
         mediaMappings,
         climateMappings,
         musicAssistantEntryIds,
+        visibilityRows,
         badgeConfig,
         appRole,
     });

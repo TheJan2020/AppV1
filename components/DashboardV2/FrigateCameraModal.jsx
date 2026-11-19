@@ -4,7 +4,8 @@ import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-g
 import Animated, { useSharedValue, useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import AuthedCameraImage from './AuthedCameraImage';
 import HaCameraView from './HaCameraView';
-import { X, User, Car, Dog, AlertTriangle, Clock, Eye, ZoomIn, ZoomOut } from 'lucide-react-native';
+import { X, User, Car, Dog, AlertTriangle, Clock, Users, History, ZoomIn, ZoomOut } from 'lucide-react-native';
+import { router } from 'expo-router';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -46,23 +47,7 @@ const HA_FIT_JS = `
 `;
 import { dedupeEventsById, paginationBeforeCursor, getEventThumbnailUrl, formatEventClock, formatEventDay, eventTimeAgo } from '../../utils/frigateEvents';
 import FrigateEventImageModal from './FrigateEventImageModal';
-import { endCameraWatch, fetchCameraWatchHistory, pulseCameraWatch } from '../../services/cameraWatch';
-
-function formatWatchDuration(ms) {
-    const sec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
-    if (sec < 60) return `${sec}s`;
-    const min = Math.floor(sec / 60);
-    const rem = sec % 60;
-    if (min < 60) return rem ? `${min}m ${rem}s` : `${min}m`;
-    const hours = Math.floor(min / 60);
-    return `${hours}h ${min % 60}m`;
-}
-
-function formatWatchWhen(value) {
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return '';
-    return date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
+import { cameraWatchName, endCameraWatch, fetchLiveWatchers, pulseCameraWatch } from '../../services/cameraWatch';
 
 function ZoomableLive({ children, resetKey }) {
     const scale = useSharedValue(1);
@@ -361,9 +346,8 @@ export default function FrigateCameraModal({
     const [availableLabels, setAvailableLabels] = useState([]);
     const [hasMore, setHasMore] = useState(true);
     const [selectedEvent, setSelectedEvent] = useState(null);
-    const [showHistory, setShowHistory] = useState(false);
-    const [watchHistory, setWatchHistory] = useState([]);
-    const [historyLoading, setHistoryLoading] = useState(false);
+    const [showWatchers, setShowWatchers] = useState(false);
+    const [liveWatchers, setLiveWatchers] = useState([]);
 
     const eventsRef = useRef([]);
     eventsRef.current = events;
@@ -404,12 +388,38 @@ export default function FrigateCameraModal({
         };
     }, [visible, ready, service?.adminUrl, camera?.name, camera?.id, userId, userName]);
 
-    const openHistory = async () => {
-        setShowHistory(true);
-        setHistoryLoading(true);
-        const rows = await fetchCameraWatchHistory(service?.adminUrl, camera);
-        setWatchHistory(rows);
-        setHistoryLoading(false);
+    // How many people (including this one) currently have this exact camera
+    // open — shown next to the person/count icon in the header.
+    useEffect(() => {
+        if (!visible || !ready || !service?.adminUrl) {
+            setLiveWatchers([]);
+            return undefined;
+        }
+        const name = cameraWatchName(camera).toLowerCase();
+        let stopped = false;
+        const tick = async () => {
+            const rows = await fetchLiveWatchers(service.adminUrl);
+            if (stopped) return;
+            setLiveWatchers(rows.filter((row) => (
+                String(row.camera || '').replace(/^camera\./, '').trim().toLowerCase() === name
+            )));
+        };
+        tick();
+        const timer = setInterval(tick, 4000);
+        return () => {
+            stopped = true;
+            clearInterval(timer);
+        };
+    }, [visible, ready, service?.adminUrl, camera?.name, camera?.id]);
+
+    const openAllHistory = () => {
+        setShowWatchers(false);
+        const name = cameraWatchName(camera);
+        onClose?.();
+        router.push({
+            pathname: '/camera-watch-history',
+            params: name ? { camera: name } : {},
+        });
     };
 
     useEffect(() => {
@@ -549,41 +559,30 @@ export default function FrigateCameraModal({
                 <View style={styles.header}>
                     <Text style={styles.title}>{formatCameraName(camera?.name) || 'Camera'}</Text>
                     <View style={styles.headerActions}>
-                        <TouchableOpacity onPress={openHistory} style={styles.closeBtn}>
-                            <Eye size={22} color="white" />
+                        <TouchableOpacity onPress={() => setShowWatchers((open) => !open)} style={[styles.closeBtn, styles.viewerBtn]}>
+                            <Users size={20} color="white" />
+                            {liveWatchers.length > 0 ? (
+                                <Text style={styles.viewerBtnCount}>{liveWatchers.length}</Text>
+                            ) : null}
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={openAllHistory} style={styles.closeBtn}>
+                            <History size={20} color="white" />
                         </TouchableOpacity>
                         <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
                             <X size={24} color="white" />
                         </TouchableOpacity>
                     </View>
                 </View>
-                {showHistory ? (
+                {showWatchers ? (
                     <View style={styles.historyPanel}>
-                        <View style={styles.historyHead}>
-                            <Text style={styles.sectionTitle}>Who watched</Text>
-                            <TouchableOpacity onPress={() => setShowHistory(false)}>
-                                <Text style={styles.historyClose}>Close</Text>
-                            </TouchableOpacity>
-                        </View>
-                        {historyLoading ? (
-                            <ActivityIndicator color="#fff" />
-                        ) : watchHistory.length === 0 ? (
-                            <Text style={styles.dimText}>No one has opened this camera yet.</Text>
-                        ) : (
-                            <ScrollView style={{ maxHeight: 220 }}>
-                                {watchHistory.map((row) => (
-                                    <View key={String(row.id)} style={styles.historyRow}>
-                                        <Text style={styles.historyName}>
-                                            {row.userName || 'Someone'} · {row.deviceName || row.platform || 'phone'}
-                                        </Text>
-                                        <Text style={styles.historyMeta}>
-                                            {row.live ? 'Watching now · ' : `${formatWatchDuration(row.durationMs)} · `}
-                                            {formatWatchWhen(row.startedAt)}
-                                        </Text>
-                                    </View>
-                                ))}
-                            </ScrollView>
-                        )}
+                        <Text style={styles.sectionTitle}>Watching now</Text>
+                        {liveWatchers.length === 0 ? (
+                            <Text style={styles.dimText}>No one else is watching this camera.</Text>
+                        ) : liveWatchers.map((row, index) => (
+                            <Text key={`${row.userId || row.userName}-${index}`} style={styles.historyName}>
+                                {row.userName || 'Someone'} · {row.deviceName || row.platform || 'phone'}
+                            </Text>
+                        ))}
                     </View>
                 ) : null}
 
@@ -696,28 +695,9 @@ const styles = StyleSheet.create({
         borderBottomColor: 'rgba(255,255,255,0.08)',
         gap: 8,
     },
-    historyHead: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-    },
-    historyClose: {
-        color: '#c49ef0',
-        fontSize: 14,
-    },
-    historyRow: {
-        paddingVertical: 8,
-        borderBottomWidth: 1,
-        borderBottomColor: 'rgba(255,255,255,0.06)',
-    },
     historyName: {
         color: '#fff',
         fontSize: 14,
-    },
-    historyMeta: {
-        color: 'rgba(255,255,255,0.5)',
-        fontSize: 12,
-        marginTop: 2,
     },
     title: {
         color: 'white',
@@ -727,6 +707,16 @@ const styles = StyleSheet.create({
     },
     closeBtn: {
         padding: 8,
+    },
+    viewerBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+    },
+    viewerBtnCount: {
+        color: '#fff',
+        fontSize: 13,
+        fontFamily: CF.semibold,
     },
     streamContainer: {
         width: '100%',

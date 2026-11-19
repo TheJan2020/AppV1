@@ -42,6 +42,7 @@ export default function RoomPage() {
     const [registryEntities, setRegistryEntities] = useState(() => initialPayload?.registryEntities ?? []);
     const [lightMappings, setLightMappings] = useState(() => initialPayload?.lightMappings ?? []);
     const [sensorMappings] = useState(() => initialPayload?.sensorMappings ?? []);
+    const [entityVisibility] = useState(() => initialPayload?.entityVisibility ?? []);
     const [coverMappings] = useState(() => initialPayload?.coverMappings ?? []);
     const [coverWindows] = useState(() => initialPayload?.coverWindows ?? []);
     const [mediaMappings] = useState(() => initialPayload?.mediaMappings ?? []);
@@ -280,6 +281,7 @@ export default function RoomPage() {
         registryEntities,
         allEntities: entities,
         sensorMappings,
+        visibilityRows: entityVisibility,
         coverMappings,
         mediaMappings,
         climateMappings,

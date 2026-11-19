@@ -63,7 +63,6 @@ export default function DashboardV3() {
     const [selectedRoom, setSelectedRoom] = useState(null);
     const [showFrigateModal, setShowFrigateModal] = useState(false);
     const [selectedFrigateCamera, setSelectedFrigateCamera] = useState(null);
-    const [frigateInitialView, setFrigateInitialView] = useState('live');
 
     // Status badge modals
     const [activeDevicesModalVisible, setActiveDevicesModalVisible] = useState(false);
@@ -241,9 +240,8 @@ export default function DashboardV3() {
         setRoomSheetVisible(true);
     };
 
-    const handleCameraPress = (camera, mode = 'live') => {
+    const handleCameraPress = (camera) => {
         setSelectedFrigateCamera(camera);
-        setFrigateInitialView(mode);
         setShowFrigateModal(true);
     };
 
@@ -420,7 +418,6 @@ export default function DashboardV3() {
                         setShowFrigateModal(false);
                         setSelectedFrigateCamera(null);
                     }}
-                    initialView={frigateInitialView}
                 />
             )}
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import IntercomCallModal from './IntercomCallModal';
@@ -22,6 +22,7 @@ function readUser(raw) {
 
 export default function IntercomHost() {
     const [ctx, setCtx] = useState({ adminUrl: '', userId: '', userName: '', token: '' });
+    const configuredKey = useRef('');
 
     useEffect(() => {
         let cancelled = false;
@@ -66,11 +67,15 @@ export default function IntercomHost() {
                 if (!next.adminUrl) {
                     setIntercomLineStatus({ level: 'off' });
                 }
-                if (next.adminUrl && IntercomCall.isAvailable()) {
-                    IntercomCall.configure(next.adminUrl, next.userId, next.userName);
-                }
-                if (next.adminUrl) {
-                    registerForPushNotificationsAsync().catch(() => {});
+                const key = `${next.adminUrl}|${next.userId}|${next.userName}`;
+                if (key !== configuredKey.current) {
+                    configuredKey.current = key;
+                    if (next.adminUrl && IntercomCall.isAvailable()) {
+                        IntercomCall.configure(next.adminUrl, next.userId, next.userName);
+                    }
+                    if (next.adminUrl) {
+                        registerForPushNotificationsAsync().catch(() => {});
+                    }
                 }
             } catch {
                 /* keep last */

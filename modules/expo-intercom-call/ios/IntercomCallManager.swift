@@ -17,6 +17,18 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
   private var currentLabel = "Front door"
   // Dismissing CallKit from our side must not hang up the door.
   private var ignoreEnd = false
+  // Fired from didActivate, once CallKit has actually handed us the audio
+  // session — starting WebRTC/mic capture any earlier than that is a race
+  // that leaves the call silent.
+  private var pendingAudioStart: (() -> Void)?
+  // didActivate is supposed to always follow a fulfilled CXAnswerCallAction,
+  // but on cold launch the JS bridge can still be mid-boot, or the system
+  // audio route can be slow to settle. If didActivate never arrives, the
+  // call would sit answered-on-the-OS-side forever with no "onAnswer" ever
+  // reaching JS — the user sees the app open to the ringing screen and has
+  // to tap Answer manually. This watchdog guarantees forward progress.
+  private var audioActivationWatchdog: DispatchWorkItem?
+  private var lastVoipPost: [String: Date] = [:]
 
   var emit: ((String, [String: Any]) -> Void)?
 
@@ -155,6 +167,7 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
   }
 
   func endCall(reason: CXCallEndedReason = .remoteEnded) {
+    IntercomBridgeAudio.shared.stop()
     guard let uuid = currentUUID else { return }
     ignoreEnd = true
     provider?.reportCall(with: uuid, endedAt: Date(), reason: reason)
@@ -191,6 +204,13 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
   }
 
   private func postVoipRegister(_ voipToken: String, attempt: Int = 1) {
+    if attempt == 1 {
+      let now = Date()
+      if let last = lastVoipPost[voipToken], now.timeIntervalSince(last) < 45 {
+        return
+      }
+      lastVoipPost[voipToken] = now
+    }
     let admin = defaults.string(forKey: Keys.adminUrl) ?? ""
     guard !admin.isEmpty else {
       if attempt < 8 {
@@ -245,18 +265,6 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
     URLSession.shared.dataTask(with: req).resume()
   }
 
-  private func prepareAudio() {
-    // voiceChat grabs the microphone for the system phone screen and the
-    // in-app door audio then goes out silent. Leave the mic to the app.
-    let session = AVAudioSession.sharedInstance()
-    try? session.setCategory(
-      .playAndRecord,
-      mode: .default,
-      options: [.allowBluetooth, .defaultToSpeaker, .mixWithOthers]
-    )
-    try? session.setActive(true)
-  }
-
   func pushRegistry(_ registry: PKPushRegistry, didUpdate credentials: PKPushCredentials, for type: PKPushType) {
     guard type == .voIP else { return }
     let token = credentials.token.map { String(format: "%02.2hhx", $0) }.joined()
@@ -284,6 +292,16 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
     let event = String(describing: data["event"] ?? "ringing")
     let callId = String(describing: data["callId"] ?? "")
     let label = String(describing: data["label"] ?? "Front door")
+    if event == "ringing" {
+      let audioId = String(describing: data["audioId"] ?? "")
+      let admin = defaults.string(forKey: Keys.adminUrl) ?? ""
+      if !audioId.isEmpty, audioId != "nil", audioId != "<null>",
+         let url = IntercomCallManager.bridgeAudioURL(admin: admin, audioId: audioId) {
+        IntercomBridgeAudio.shared.prepare(url: url)
+      }
+    } else {
+      IntercomBridgeAudio.shared.stop()
+    }
     reportIncoming(callId: callId, label: label, event: event, completion: completion)
   }
 
@@ -293,20 +311,41 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
   }
 
   func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
-    prepareAudio()
     storePending(action: "answer")
-    emit?("onAnswer", [
-      "callId": currentCallId,
-      "label": currentLabel,
-    ])
+    let callId = currentCallId
+    let label = currentLabel
+    // Starting the mic/WebRTC audio here races CallKit's own session
+    // activation and is why audio was silent after answering. The emit
+    // (which the JS side uses to kick off getUserMedia/SIP audio) is
+    // deferred to didActivate, once iOS has actually handed us the
+    // audio session. fulfill() still happens immediately — that is what
+    // opens/foregrounds the app, and must not be delayed.
+    audioActivationWatchdog?.cancel()
+    let fire: () -> Void = { [weak self] in
+      self?.emit?("onAnswer", [
+        "callId": callId,
+        "label": label,
+      ])
+    }
+    pendingAudioStart = fire
+    // Safety net: if didActivate hasn't fired within 2s (slow audio route,
+    // or the JS bridge was still booting when it did fire), stop waiting
+    // and emit anyway so the call screen always appears.
+    let watchdog = DispatchWorkItem { [weak self] in
+      guard let self, self.pendingAudioStart != nil else { return }
+      NSLog("[IntercomCall] didActivate watchdog fired — emitting onAnswer anyway")
+      self.pendingAudioStart = nil
+      fire()
+    }
+    audioActivationWatchdog = watchdog
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: watchdog)
     let userId = defaults.string(forKey: Keys.userId) ?? ""
     let userName = defaults.string(forKey: Keys.userName) ?? ""
+    // The ring push already opened the audio socket. Turn the mic on now,
+    // in parallel with telling the server we answered.
+    IntercomBridgeAudio.shared.enableMic()
     if !userId.isEmpty || !userName.isEmpty {
-      postNative("answer", body: [
-        "userId": userId,
-        "username": userName,
-        "userName": userName,
-      ])
+      postAnswerAndOpenAudio(userId: userId, userName: userName)
     }
     action.fulfill()
     // fulfill() is what opens the app. Ending the system call here
@@ -319,6 +358,7 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
       action.fulfill()
       return
     }
+    IntercomBridgeAudio.shared.stop()
     let endingId = currentCallId
     let pendingAction = defaults.dictionary(forKey: Keys.pending)?["action"] as? String
     let wasAnswered = pendingAction == "answer"
@@ -337,5 +377,84 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
   }
 
   func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+    // This is the ONLY correct place to start mic/WebRTC audio. CallKit owns
+    // the AVAudioSession during a call; configuring/activating it ourselves
+    // earlier (e.g. inside perform CXAnswerCallAction) fights CallKit for
+    // control and is why callers heard silence even though the call screen
+    // looked connected.
+    do {
+      try audioSession.setCategory(
+        .playAndRecord,
+        mode: .voiceChat,
+        options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+      )
+      try audioSession.setActive(true)
+    } catch {
+      NSLog("[IntercomCall] audio session activation failed: %@", error.localizedDescription)
+    }
+    if let start = pendingAudioStart {
+      pendingAudioStart = nil
+      audioActivationWatchdog?.cancel()
+      audioActivationWatchdog = nil
+      start()
+    }
+    IntercomBridgeAudio.shared.sessionReady(force: true)
+  }
+
+  func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+    pendingAudioStart = nil
+    audioActivationWatchdog?.cancel()
+    audioActivationWatchdog = nil
+  }
+
+  /// Answer the door and open the microphone without waiting for the WebView.
+  /// The WebView does not run while the phone is locked.
+  private func postAnswerAndOpenAudio(userId: String, userName: String) {
+    let admin = defaults.string(forKey: Keys.adminUrl) ?? ""
+    guard !admin.isEmpty else { return }
+    var root = admin
+    if !root.hasSuffix("/") { root += "/" }
+    guard let url = URL(string: "\(root)api/intercom/answer") else { return }
+    var req = URLRequest(url: url)
+    req.httpMethod = "POST"
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.timeoutInterval = 8
+    req.httpBody = try? JSONSerialization.data(withJSONObject: [
+      "userId": userId,
+      "username": userName,
+      "userName": userName,
+    ])
+    URLSession.shared.dataTask(with: req) { data, _, error in
+      if let error {
+        NSLog("[IntercomAudio] answer failed: %@", error.localizedDescription)
+        return
+      }
+      guard let data,
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let call = json["call"] as? [String: Any],
+            let audioId = call["audioId"] as? String,
+            !audioId.isEmpty,
+            let audioURL = IntercomCallManager.bridgeAudioURL(admin: admin, audioId: audioId) else {
+        NSLog("[IntercomAudio] answer had no audio id")
+        return
+      }
+      DispatchQueue.main.async {
+        IntercomBridgeAudio.shared.start(url: audioURL)
+      }
+    }.resume()
+  }
+
+  static func bridgeAudioURL(admin: String, audioId: String) -> String? {
+    var root = admin.trimmingCharacters(in: .whitespacesAndNewlines)
+    while root.hasSuffix("/") { root.removeLast() }
+    if root.hasPrefix("https://") {
+      root = "wss://" + root.dropFirst("https://".count)
+    } else if root.hasPrefix("http://") {
+      root = "ws://" + root.dropFirst("http://".count)
+    } else {
+      return nil
+    }
+    let encoded = audioId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? audioId
+    return "\(root)/ws/intercom-audio?id=\(encoded)"
   }
 }
