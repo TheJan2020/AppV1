@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, memo, useSyncExternalStore } from 'react';
 import { View, Text, TouchableOpacity, Pressable, StyleSheet, ScrollView, FlatList, TextInput, Alert, ActivityIndicator, Switch } from 'react-native';
 import { Colors } from '../../constants/Colors';
-import { Map as MapIcon, Layers, ChevronDown, ChevronUp, ChevronRight, User, LogOut, Brain, Check, Save, Bell, Settings, Play, Wifi, Clock, BarChart2, ScrollText, Database, Activity, Smartphone, Heart, Sparkles, Monitor, LayoutGrid, Timer, Home, Users, ShieldCheck, UserRound, PhoneCall, Languages } from 'lucide-react-native';
+import { Map as MapIcon, Layers, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, User, LogOut, Brain, Check, Save, Bell, Settings, Play, Wifi, Clock, BarChart2, ScrollText, Database, Activity, Smartphone, Heart, Sparkles, Monitor, LayoutGrid, Timer, Home, Users, ShieldCheck, UserRound, Languages } from 'lucide-react-native';
 import { haEntityDisplayName } from '../../utils/haEntityName';
 import { router } from 'expo-router';
 import { AIService } from '../../services/ai';
@@ -29,6 +29,36 @@ import useDeviceType from '../../hooks/useDeviceType';
 import { buildDeviceAreaMap, resolveEntityAreaId } from '../../utils/roomHelpers';
 import { getLanguage, subscribeLanguage } from '../../utils/languageStore';
 import { setAppLanguage } from '../../utils/language';
+
+function NoticeChip({ label, on, onPress }) {
+    return (
+        <TouchableOpacity
+            style={[styles.noticeChip, on && styles.noticeChipOn]}
+            onPress={onPress}
+            activeOpacity={0.75}
+        >
+            <Text style={[styles.noticeChipText, on && styles.noticeChipTextOn]} numberOfLines={1}>{label}</Text>
+        </TouchableOpacity>
+    );
+}
+
+function NoticeRow({ name, detail, on, disabled, onChange }) {
+    return (
+        <View style={styles.noticeRow}>
+            <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text style={styles.itemName} numberOfLines={1}>{name}</Text>
+                {!!detail && <Text style={styles.itemSub} numberOfLines={1}>{detail}</Text>}
+            </View>
+            <Switch
+                value={!!on}
+                disabled={disabled}
+                onValueChange={onChange}
+                trackColor={{ false: 'rgba(255,255,255,0.15)', true: Colors.primary }}
+                thumbColor="#fff"
+            />
+        </View>
+    );
+}
 
 function capitalizeWords(str) {
     if (!str) return '';
@@ -77,6 +107,33 @@ function LanguageSetting() {
         </View>
     );
 }
+
+const NOTICE_PAGE = 10;
+
+const ALERT_GROUPS = [
+    { id: 'door', label: 'Doors' },
+    { id: 'window', label: 'Windows' },
+    { id: 'shutter', label: 'Shutters' },
+    { id: 'garage', label: 'Garage' },
+    { id: 'lock', label: 'Locks' },
+    { id: 'occupancy', label: 'Occupancy' },
+    { id: 'camera', label: 'Cameras' },
+    { id: 'hazard', label: 'Smoke, gas, water' },
+];
+
+const NOTICE_GROUPS = [
+    ...ALERT_GROUPS.filter((group) => group.id !== 'hazard'),
+    { id: 'battery', label: 'Battery' },
+    { id: 'power', label: 'Power' },
+    { id: 'climate', label: 'Climate' },
+    { id: 'light', label: 'Lights' },
+    { id: 'switch', label: 'Switches' },
+    { id: 'fan', label: 'Fans' },
+    { id: 'media', label: 'Media' },
+    { id: 'air', label: 'Air' },
+    { id: 'curtain', label: 'Curtains' },
+    { id: 'other', label: 'Other' },
+];
 
 const WIDGET_TYPE_FILTERS = [
     { id: 'all', label: 'All' },
@@ -134,6 +191,15 @@ function SettingsView({
     const [removingAccountId, setRemovingAccountId] = useState(null);
     const [monitoredEntities, setMonitoredEntities] = useState([]);
     const [entitiesLoading, setEntitiesLoading] = useState(false);
+    const [noticeDevices, setNoticeDevices] = useState([]);
+    const [noticeRules, setNoticeRules] = useState({ houseMode: false, hubOffline: false });
+    const [noticeTab, setNoticeTab] = useState('alerts');
+    const [noticeQuery, setNoticeQuery] = useState('');
+    const [noticeRoom, setNoticeRoom] = useState('');
+    const [noticeStatus, setNoticeStatus] = useState('all');
+    const [noticeType, setNoticeType] = useState('all');
+    const [noticePage, setNoticePage] = useState(0);
+    const [noticeSaving, setNoticeSaving] = useState('');
     const [savingEntityId, setSavingEntityId] = useState(null);
     const [widgetChoices, setWidgetChoices] = useState([]);
     const [widgetSceneIds, setWidgetSceneIdsState] = useState(null);
@@ -388,9 +454,10 @@ function SettingsView({
         }
     };
 
-    useEffect(() => {
-        if (adminUrl) loadIntercomRecipients();
-    }, [adminUrl]);
+    // Intercom recipients disabled for now.
+    // useEffect(() => {
+    //     if (adminUrl) loadIntercomRecipients();
+    // }, [adminUrl]);
 
     const saveIntercomRecipients = async (restricted, ids) => {
         if (!adminUrl) return;
@@ -673,10 +740,11 @@ function SettingsView({
             setEntitiesLoading(true);
             try {
                 const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
-                const res = await authFetch(`${base}api/monitor?t=${Date.now()}`);
+                const res = await authFetch(`${base}api/notifications/settings?t=${Date.now()}`);
                 const data = await res.json();
-                if (!cancelled && data.success && Array.isArray(data.entities)) {
-                    setMonitoredEntities(data.entities);
+                if (!cancelled && data.success) {
+                    setNoticeDevices(Array.isArray(data.devices) ? data.devices : []);
+                    setNoticeRules(data.rules || { houseMode: false, hubOffline: false });
                 }
             } catch (e) {
                 console.log('[Settings] Failed to load entities:', e?.message || e);
@@ -796,26 +864,32 @@ function SettingsView({
         }
     };
 
-    // Combine Area Registry -> Device Registry -> Entity Registry
-    const getAreaStats = () => {
-        return areas.map(area => {
-            const areaDevices = registryDevices.filter(d => d.area_id === area.area_id);
-            const areaDeviceIds = areaDevices.map(d => d.id);
-            const areaRegEntries = registryEntities.filter(re => {
-                const directMatch = re.area_id === area.area_id;
-                const deviceMatch = re.device_id && areaDeviceIds.includes(re.device_id);
-                return directMatch || deviceMatch;
-            });
-
+    const areaStats = useMemo(() => {
+        const deviceAreaById = new Map();
+        for (const device of registryDevices) {
+            if (device?.id && device.area_id) deviceAreaById.set(device.id, device.area_id);
+        }
+        const byArea = new Map();
+        for (const entry of registryEntities) {
+            const areasForEntry = new Set();
+            if (entry?.area_id) areasForEntry.add(entry.area_id);
+            const deviceArea = entry?.device_id ? deviceAreaById.get(entry.device_id) : null;
+            if (deviceArea) areasForEntry.add(deviceArea);
+            for (const areaId of areasForEntry) {
+                const list = byArea.get(areaId);
+                if (list) list.push(entry);
+                else byArea.set(areaId, [entry]);
+            }
+        }
+        return areas.map((area) => {
+            const devices = byArea.get(area.area_id) || [];
             return {
                 ...area,
-                totalDevices: areaRegEntries.length,
-                devices: areaRegEntries
+                totalDevices: devices.length,
+                devices,
             };
         }).sort((a, b) => a.name.localeCompare(b.name));
-    };
-
-    const areaStats = getAreaStats();
+    }, [areas, registryDevices, registryEntities]);
 
     const renderAreaList = () => (
         <ScrollView contentContainerStyle={styles.listContent}>
@@ -843,8 +917,12 @@ function SettingsView({
     const renderAreaDetails = () => {
         if (!selectedArea) return null;
 
+        const stateById = new Map();
+        for (const entity of entities) {
+            if (entity?.entity_id) stateById.set(entity.entity_id, entity);
+        }
         const areaDevices = selectedArea.devices.map(reg => {
-            const stateObj = entities.find(e => e.entity_id === reg.entity_id);
+            const stateObj = stateById.get(reg.entity_id);
             return {
                 ...reg,
                 stateObj: stateObj || { state: 'unknown' },
@@ -1171,7 +1249,7 @@ function SettingsView({
                 {widgetOpen ? (
                 <View>
                 <Text style={styles.widgetHint}>
-                    Add up to 4. On the Lock Screen widget list, each control appears on its own, using the name you picked. All controls is the one that shows all four together. Remove the old Choose button before adding these. Choose Icon and name, or Icon only. A light shows yellow when it is on and white when it is off. Tap Icon to use Garage, Light, or a picture of your own.
+                    Add up to 4. On the Lock Screen, add Control 1 and Control 2 as the circle. Icon and name writes the name under the icon. On the Home Screen, add Primewave Scene. It uses the same dark cards as the app: a purple icon when the light is on, and ON or OFF under the name.
                 </Text>
                 <View style={styles.widgetFilters}>
                     <TouchableOpacity
@@ -1339,6 +1417,7 @@ function SettingsView({
                 ) : null}
             </View>
 
+            {/* Intercom settings disabled for now.
             {intercomConfigured ? (
             <View style={styles.section}>
                 <TouchableOpacity
@@ -1441,6 +1520,7 @@ function SettingsView({
                 ) : null}
             </View>
             ) : null}
+            */}
 
             {/* Data & System section is not used right now — re-enable by
                 uncommenting this whole block.
@@ -1704,43 +1784,215 @@ function SettingsView({
         </ScrollView >
     );
 
-    const renderNotifications = () => (
-        <ScrollView contentContainerStyle={styles.listContent}>
-            <View style={styles.section}>
-                <Text style={styles.sectionHeader}>Quiet an alert</Text>
-                <Text style={styles.entityIntro}>
-                    Open the alert and tap Day, Week, or Month. Doors, locks, and inside cameras still alert while the house is armed.
-                </Text>
-            </View>
+    const saveNoticeDevice = async (entityId, patch) => {
+        if (!adminUrl || !entityId) return;
+        const previous = noticeDevices;
+        setNoticeSaving(entityId);
+        setNoticeDevices((prev) => prev.map((device) => (
+            device.entity_id === entityId ? { ...device, ...patch } : device
+        )));
+        try {
+            const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
+            const res = await authFetch(`${base}api/notifications/settings`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ entity_id: entityId, ...patch }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success === false) throw new Error(data.error || 'Could not save');
+        } catch (e) {
+            setNoticeDevices(previous);
+            Alert.alert('Could not save', e?.message || 'Try again.');
+        } finally {
+            setNoticeSaving('');
+        }
+    };
 
-            <View style={styles.section}>
-                <Text style={styles.sectionHeader}>Quiet right now</Text>
+    const saveNoticeRule = async (patch) => {
+        if (!adminUrl) return;
+        const previous = noticeRules;
+        setNoticeSaving('rules');
+        setNoticeRules((prev) => ({ ...prev, ...patch }));
+        try {
+            const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
+            const res = await authFetch(`${base}api/notifications/settings`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ rules: patch }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success === false) throw new Error(data.error || 'Could not save');
+        } catch (e) {
+            setNoticeRules(previous);
+            Alert.alert('Could not save', e?.message || 'Try again.');
+        } finally {
+            setNoticeSaving('');
+        }
+    };
+
+    const renderNotifications = () => {
+        const groups = noticeTab === 'alerts' ? ALERT_GROUPS : NOTICE_GROUPS;
+        const flag = noticeTab === 'alerts' ? 'alertArmed' : 'notify';
+        const inTab = noticeDevices.filter((device) => groups.some((group) => group.id === device.group));
+        const rooms = [...new Set(inTab.map((device) => String(device.area || '').trim()).filter(Boolean))]
+            .sort((a, b) => a.localeCompare(b));
+        const types = groups.filter((group) => inTab.some((device) => device.group === group.id));
+        const q = noticeQuery.trim().toLowerCase();
+        const filtered = inTab.filter((device) => {
+            if (noticeRoom && String(device.area || '').trim() !== noticeRoom) return false;
+            if (noticeType !== 'all' && device.group !== noticeType) return false;
+            if (noticeStatus === 'on' && !device[flag]) return false;
+            if (noticeStatus === 'off' && device[flag]) return false;
+            if (q && !`${device.name} ${device.area} ${device.entity_id}`.toLowerCase().includes(q)) return false;
+            return true;
+        });
+        const pageCount = Math.max(1, Math.ceil(filtered.length / NOTICE_PAGE));
+        const safePage = Math.min(noticePage, pageCount - 1);
+        const start = safePage * NOTICE_PAGE;
+        const pageItems = filtered.slice(start, start + NOTICE_PAGE);
+        const rangeLabel = filtered.length === 0
+            ? '0'
+            : `${start + 1}–${Math.min(start + NOTICE_PAGE, filtered.length)} of ${filtered.length}`;
+        const showHouse = noticeTab === 'notifications'
+            && !noticeRoom
+            && (noticeStatus === 'all' || noticeRules.houseMode === (noticeStatus === 'on') || noticeRules.hubOffline === (noticeStatus === 'on'));
+        const groupLabel = (id) => groups.find((group) => group.id === id)?.label || '';
+
+        return (
+            <ScrollView
+                style={styles.noticeScreen}
+                contentContainerStyle={styles.noticeScroll}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                nestedScrollEnabled
+            >
+                <View style={styles.notifTabRow}>
+                    <TouchableOpacity
+                        style={[styles.notifTabBtn, noticeTab === 'alerts' && styles.notifTabBtnActive]}
+                        onPress={() => { setNoticeTab('alerts'); setNoticeType('all'); setNoticePage(0); }}
+                    >
+                        <View style={styles.noticeAlertDot} />
+                        <Text style={[styles.notifTabText, noticeTab === 'alerts' && styles.notifTabTextActive]}>Alerts</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                        style={[styles.notifTabBtn, noticeTab === 'notifications' && styles.notifTabBtnActive]}
+                        onPress={() => { setNoticeTab('notifications'); setNoticeType('all'); setNoticePage(0); }}
+                    >
+                        <Text style={[styles.notifTabText, noticeTab === 'notifications' && styles.notifTabTextActive]}>Notifications</Text>
+                    </TouchableOpacity>
+                </View>
+
+                <TextInput
+                    value={noticeQuery}
+                    onChangeText={(value) => { setNoticeQuery(value); setNoticePage(0); }}
+                    placeholder="Search by name"
+                    placeholderTextColor="rgba(237,237,245,0.35)"
+                    style={styles.noticeSearch}
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                />
+
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.noticeChipRow} contentContainerStyle={styles.noticeChips}>
+                    <NoticeChip label="All rooms" on={!noticeRoom} onPress={() => { setNoticeRoom(''); setNoticePage(0); }} />
+                    {rooms.map((name) => (
+                        <NoticeChip key={name} label={name} on={noticeRoom === name} onPress={() => { setNoticeRoom(name); setNoticePage(0); }} />
+                    ))}
+                </ScrollView>
+
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.noticeChipRow} contentContainerStyle={styles.noticeChips}>
+                    {[
+                        { id: 'all', label: 'All' },
+                        { id: 'on', label: 'On' },
+                        { id: 'off', label: 'Off' },
+                    ].map((item) => (
+                        <NoticeChip
+                            key={item.id}
+                            label={item.label}
+                            on={noticeStatus === item.id}
+                            onPress={() => { setNoticeStatus(item.id); setNoticePage(0); }}
+                        />
+                    ))}
+                    <NoticeChip label="All types" on={noticeType === 'all'} onPress={() => { setNoticeType('all'); setNoticePage(0); }} />
+                    {types.map((group) => (
+                        <NoticeChip
+                            key={group.id}
+                            label={group.label}
+                            on={noticeType === group.id}
+                            onPress={() => { setNoticeType(group.id); setNoticePage(0); }}
+                        />
+                    ))}
+                </ScrollView>
+
                 {entitiesLoading ? (
-                    <ActivityIndicator color={Colors.primary} style={{ marginVertical: 16 }} />
-                ) : quietAlerts.length === 0 ? (
-                    <Text style={styles.itemSub}>Nothing is quiet.</Text>
-                ) : quietAlerts.map((item) => (
-                    <View key={item.entity_id} style={styles.listItem}>
-                        <View style={{ flex: 1, paddingRight: 12 }}>
-                            <Text style={styles.itemName} numberOfLines={1}>{item.name}</Text>
-                            <Text style={styles.itemSub}>{item.untilLabel}</Text>
-                        </View>
-                        <TouchableOpacity onPress={() => resumeAlert(item.entity_id)} disabled={savingEntityId === item.entity_id}>
-                            <Text style={styles.widgetAdd}>{savingEntityId === item.entity_id ? '…' : 'Alert again'}</Text>
-                        </TouchableOpacity>
+                    <ActivityIndicator color={Colors.primary} style={{ marginVertical: 24 }} />
+                ) : (
+                    <View>
+                        {showHouse && (
+                            <View style={styles.noticeHouse}>
+                                {(noticeStatus === 'all' || noticeRules.houseMode === (noticeStatus === 'on')) && (
+                                    <NoticeRow
+                                        name="House armed or disarmed"
+                                        detail="One notification when the house changes."
+                                        on={!!noticeRules.houseMode}
+                                        disabled={noticeSaving === 'rules'}
+                                        onChange={(value) => saveNoticeRule({ houseMode: value })}
+                                    />
+                                )}
+                                {(noticeStatus === 'all' || noticeRules.hubOffline === (noticeStatus === 'on')) && (
+                                    <NoticeRow
+                                        name="Hub lost connection"
+                                        detail="One notification when the hub is offline."
+                                        on={!!noticeRules.hubOffline}
+                                        disabled={noticeSaving === 'rules'}
+                                        onChange={(value) => saveNoticeRule({ hubOffline: value })}
+                                    />
+                                )}
+                            </View>
+                        )}
+                        {pageItems.length === 0 ? (
+                            <Text style={styles.itemSub}>Nothing matches.</Text>
+                        ) : pageItems.map((device) => (
+                            <NoticeRow
+                                key={device.entity_id}
+                                name={device.name}
+                                detail={[groupLabel(device.group), device.area].filter(Boolean).join(' · ')}
+                                on={!!device[flag]}
+                                disabled={noticeSaving === device.entity_id}
+                                onChange={(value) => saveNoticeDevice(device.entity_id, { [flag]: value })}
+                            />
+                        ))}
                     </View>
-                ))}
-            </View>
+                )}
 
-            <View style={styles.section}>
-                <Text style={styles.sectionHeader}>Remind again</Text>
-                <Text style={styles.entityIntro}>
-                    How long to wait before reminding you that a door, lock, or the garage is still open while the house is armed.
-                </Text>
-                {renderDelay('alert_armed_reminder_ms', armedReminderMin, setArmedReminderMin)}
-            </View>
-        </ScrollView>
-    );
+                <View style={styles.noticePager}>
+                    <TouchableOpacity
+                        style={styles.noticePageBtn}
+                        disabled={safePage === 0}
+                        onPress={() => setNoticePage((current) => Math.max(0, current - 1))}
+                    >
+                        <ChevronLeft size={16} color={safePage === 0 ? 'rgba(237,237,245,0.25)' : Colors.text} />
+                        <Text style={[styles.noticePageText, safePage === 0 && styles.noticePageTextOff]}>Previous</Text>
+                    </TouchableOpacity>
+                    <Text style={styles.noticePageCount}>{rangeLabel}</Text>
+                    <TouchableOpacity
+                        style={styles.noticePageBtn}
+                        disabled={safePage >= pageCount - 1}
+                        onPress={() => setNoticePage((current) => Math.min(pageCount - 1, current + 1))}
+                    >
+                        <Text style={[styles.noticePageText, safePage >= pageCount - 1 && styles.noticePageTextOff]}>Next</Text>
+                        <ChevronRight size={16} color={safePage >= pageCount - 1 ? 'rgba(237,237,245,0.25)' : Colors.text} />
+                    </TouchableOpacity>
+                </View>
+
+                {noticeTab === 'alerts' && (
+                    <View style={styles.noticeRemind}>
+                        <Text style={styles.itemSub}>Remind again while armed</Text>
+                        {renderDelay('alert_armed_reminder_ms', armedReminderMin, setArmedReminderMin)}
+                    </View>
+                )}
+            </ScrollView>
+        );
+    };
 
     const renderAccount = () => {
         const activeAccount = savedAccounts.find((a) => a.id === activeAccountId);
@@ -2316,10 +2568,10 @@ const styles = StyleSheet.create({
     notifTabRow: {
         flexDirection: 'row',
         gap: 8,
-        marginBottom: 14,
+        marginBottom: 8,
         backgroundColor: 'rgba(255,255,255,0.04)',
         borderRadius: 12,
-        padding: 4,
+        padding: 3,
     },
     notifTabBtn: {
         flex: 1,
@@ -2340,6 +2592,106 @@ const styles = StyleSheet.create({
     },
     notifTabTextActive: {
         color: '#fff',
+    },
+    noticeScreen: {
+        flex: 1,
+    },
+    noticeScroll: {
+        paddingBottom: 140,
+    },
+    noticeAlertDot: {
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+        backgroundColor: '#ff3b30',
+    },
+    noticeSearch: {
+        height: 36,
+        marginBottom: 8,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.1)',
+        backgroundColor: 'rgba(255,255,255,0.05)',
+        color: Colors.text,
+        paddingHorizontal: 12,
+        paddingVertical: 0,
+        fontSize: 14,
+    },
+    noticeChipRow: {
+        height: 32,
+        flexGrow: 0,
+        flexShrink: 0,
+        marginBottom: 6,
+    },
+    noticeChips: {
+        alignItems: 'center',
+        gap: 6,
+    },
+    noticeChip: {
+        height: 26,
+        justifyContent: 'center',
+        borderRadius: 999,
+        paddingHorizontal: 10,
+        backgroundColor: 'rgba(255,255,255,0.06)',
+    },
+    noticeChipOn: {
+        backgroundColor: '#ededf5',
+    },
+    noticeChipText: {
+        fontSize: 12,
+        fontFamily: CF.semibold,
+        color: 'rgba(237,237,245,0.7)',
+    },
+    noticeChipTextOn: {
+        color: '#12121e',
+    },
+    noticeList: {
+        flex: 1,
+    },
+    noticeListContent: {
+        paddingBottom: 8,
+    },
+    noticeHouse: {
+        marginBottom: 8,
+        borderBottomWidth: 1,
+        borderBottomColor: 'rgba(255,255,255,0.06)',
+    },
+    noticeRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingVertical: 12,
+        borderBottomWidth: 1,
+        borderBottomColor: 'rgba(255,255,255,0.05)',
+    },
+    noticePager: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingTop: 8,
+        paddingBottom: 4,
+    },
+    noticePageBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 2,
+        paddingVertical: 6,
+    },
+    noticePageText: {
+        fontSize: 13,
+        fontFamily: CF.semibold,
+        color: Colors.text,
+    },
+    noticePageTextOff: {
+        color: 'rgba(237,237,245,0.25)',
+    },
+    noticePageCount: {
+        fontSize: 12,
+        color: 'rgba(237,237,245,0.45)',
+        fontFamily: CF.medium,
+    },
+    noticeRemind: {
+        paddingTop: 4,
+        paddingBottom: 8,
     },
     intercomPeopleList: {
         maxHeight: 280,

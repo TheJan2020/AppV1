@@ -285,7 +285,7 @@ function CamerasList({
                 {watcherLabelFor(cam) ? (
                     <View style={styles.watcherRow}>
                         <Users size={12} color="rgba(255,255,255,0.7)" />
-                        <Text style={styles.watcherText} numberOfLines={1}>{watcherLabelFor(cam)}</Text>
+                        <Text style={styles.watcherText} numberOfLines={1} disableTranslation>{watcherLabelFor(cam)}</Text>
                     </View>
                 ) : null}
             </View>

@@ -1,7 +1,8 @@
 import { useRef, useState, useEffect, useMemo, useCallback } from 'react';
 import FrigateCameraModal from '../components/DashboardV2/FrigateCameraModal';
 import ButlerVoiceModal from '../components/DashboardV2/ButlerVoiceModal';
-import { setIntercomUnlockService } from '../services/intercomHaBridge';
+// Intercom disabled for now.
+// import { setIntercomUnlockService } from '../services/intercomHaBridge';
 import { canOpenButlerCall, requestButlerMicPermission, runButlerBackgroundSetup } from '../services/butler/openButlerCall';
 import { registerForPushNotificationsAsync } from '../services/notifications';
 import { startSceneWidgetSync, syncSceneWidgetScenes, isWidgetControl } from '../services/sceneWidget';
@@ -58,7 +59,7 @@ import {
     cachedRoomsForHome,
 } from '../utils/roomAreas';
 import { filterHomeLocks, readHomeAccessFromConfig } from '../utils/homeAccess';
-import { doorContactSensors, doorOpenScripts, doorSensorVisible } from '../utils/haHouseDevices';
+import { doorOpenScripts, lockModalContactSensors } from '../utils/haHouseDevices';
 import {
     loadDashboardSnapshot,
     saveDashboardSnapshot,
@@ -1189,12 +1190,13 @@ export default function DashboardV2Tablet() {
     const callServiceRef = useRef(callService);
     callServiceRef.current = callService;
 
-    useEffect(() => {
-        setIntercomUnlockService((domain, serviceName, serviceData) => (
-            callServiceRef.current(domain, serviceName, serviceData)
-        ));
-        return () => setIntercomUnlockService(null);
-    }, []);
+    // Intercom door-unlock bridge disabled for now.
+    // useEffect(() => {
+    //     setIntercomUnlockService((domain, serviceName, serviceData) => (
+    //         callServiceRef.current(domain, serviceName, serviceData)
+    //     ));
+    //     return () => setIntercomUnlockService(null);
+    // }, []);
 
     const handleScenePress = (sceneId) => {
         console.log('Scene pressed:', sceneId);
@@ -1294,19 +1296,32 @@ export default function DashboardV2Tablet() {
                 .replace(/\b\w/g, c => c.toUpperCase());
         };
 
+        const deviceAreaById = new Map();
+        for (const device of registryDevices) {
+            if (device?.id && device.area_id) deviceAreaById.set(device.id, device.area_id);
+        }
+        const deviceCountByArea = new Map();
+        const presenceByArea = new Map();
+        for (const entry of registryEntities) {
+            const deviceArea = entry?.device_id ? deviceAreaById.get(entry.device_id) : null;
+            const areas = new Set();
+            if (entry?.area_id) areas.add(entry.area_id);
+            if (deviceArea) areas.add(deviceArea);
+            const isPresence = entry?.entity_id?.startsWith('binary_sensor.espresense_');
+            for (const areaId of areas) {
+                deviceCountByArea.set(areaId, (deviceCountByArea.get(areaId) || 0) + 1);
+                if (isPresence) presenceByArea.set(areaId, true);
+            }
+        }
+
+        const statsByAreaId = new Map();
         const computeRoomStats = (area) => {
+            const cached = statsByAreaId.get(area.area_id);
+            if (cached) return cached;
             const resolvedArea = {
                 ...area,
                 name: resolveDisplayName(area.area_id, area.name),
             };
-
-            const areaDevices = registryDevices.filter(d => d.area_id === area.area_id);
-            const areaDeviceIds = areaDevices.map(d => d.id);
-            const areaRegEntries = registryEntities.filter(re => {
-                const directMatch = re.area_id === area.area_id;
-                const deviceMatch = re.device_id && areaDeviceIds.includes(re.device_id);
-                return directMatch || deviceMatch;
-            });
 
             const roomEntities = getRoomEntities(
                 resolvedArea,
@@ -1333,13 +1348,11 @@ export default function DashboardV2Tablet() {
                 return s === 'open' || s === 'on' || s === 'true' || s === '1';
             }).length;
 
-            const hasPresenceSensor = areaRegEntries.some(re =>
-                re.entity_id.startsWith('binary_sensor.espresense_')
-            );
+            const hasPresenceSensor = presenceByArea.get(area.area_id) === true;
 
-            return {
+            const stats = {
                 ...resolvedArea,
-                deviceCount: areaRegEntries.length,
+                deviceCount: deviceCountByArea.get(area.area_id) || 0,
                 activeLights,
                 activeAC,
                 activeCovers,
@@ -1347,6 +1360,8 @@ export default function DashboardV2Tablet() {
                 hasPresenceSensor,
                 _entities: roomEntities,
             };
+            statsByAreaId.set(area.area_id, stats);
+            return stats;
         };
 
         const computedRooms = sourceAreas.map(computeRoomStats);
@@ -1426,11 +1441,104 @@ export default function DashboardV2Tablet() {
     })();
     if (snapshotRef.current) snapshotRef.current.rooms = roomsWithCounts;
 
-    const doorSensors = useMemo(() => doorContactSensors(entities).filter((entity) => {
-        const row = sensorMappings.find((item) => item.entity_id === entity.entity_id)
-            || entityVisibility.find((item) => item.entity_id === entity.entity_id);
-        return doorSensorVisible(row);
-    }), [entities, sensorMappings, entityVisibility]);
+    const voiceContext = useMemo(() => {
+        const stateById = new Map();
+        for (const entity of entities) {
+            if (entity?.entity_id) stateById.set(entity.entity_id, entity);
+        }
+        const deviceAreaById = new Map();
+        for (const device of registryDevices) {
+            if (device?.id && device.area_id) deviceAreaById.set(device.id, device.area_id);
+        }
+        const visibilityById = new Map();
+        for (const row of sensorMappings) {
+            if (row?.entity_id) visibilityById.set(row.entity_id, row);
+        }
+        for (const row of entityVisibility) {
+            if (row?.entity_id && !visibilityById.has(row.entity_id)) visibilityById.set(row.entity_id, row);
+        }
+
+        const buckets = new Map();
+        const bucketFor = (areaId) => {
+            let bucket = buckets.get(areaId);
+            if (!bucket) {
+                bucket = {
+                    lights: [],
+                    climate: [],
+                    covers: [],
+                    media: [],
+                    switches: [],
+                    sensors: [],
+                    binary_sensors: [],
+                };
+                buckets.set(areaId, bucket);
+            }
+            return bucket;
+        };
+
+        for (const entry of registryEntities) {
+            const id = entry?.entity_id;
+            if (!id) continue;
+            const areas = new Set();
+            if (entry.area_id) areas.add(entry.area_id);
+            const deviceArea = entry.device_id ? deviceAreaById.get(entry.device_id) : null;
+            if (deviceArea) areas.add(deviceArea);
+            if (!areas.size) continue;
+
+            let kind = null;
+            if (id.startsWith('light.')) kind = 'lights';
+            else if (id.startsWith('climate.')) kind = 'climate';
+            else if (id.startsWith('cover.')) kind = 'covers';
+            else if (id.startsWith('media_player.')) kind = 'media';
+            else if (id.startsWith('switch.')) kind = 'switches';
+            else if (id.startsWith('sensor.')) kind = 'sensors';
+            else if (id.startsWith('binary_sensor.')) kind = 'binary_sensors';
+            if (!kind) continue;
+            if (kind === 'sensors' && (id.includes('signal_strength') || id.includes('battery'))) continue;
+            if ((kind === 'sensors' || kind === 'binary_sensors') && !isShownToLayUser(id, visibilityById.get(id))) continue;
+
+            const live = stateById.get(id);
+            const row = {
+                entity_id: id,
+                friendly_name: live?.attributes?.friendly_name || id,
+                state: live?.state || 'unknown',
+            };
+            if (kind === 'climate') {
+                row.temperature = live?.attributes?.current_temperature;
+                row.target_temp = live?.attributes?.temperature;
+            } else if (kind === 'covers') {
+                row.current_position = live?.attributes?.current_position;
+            } else if (kind === 'sensors') {
+                row.unit = live?.attributes?.unit_of_measurement;
+            } else if (kind === 'binary_sensors') {
+                row.device_class = live?.attributes?.device_class;
+            }
+            for (const areaId of areas) bucketFor(areaId)[kind].push(row);
+        }
+
+        const empty = {
+            lights: [],
+            climate: [],
+            covers: [],
+            media: [],
+            switches: [],
+            sensors: [],
+            binary_sensors: [],
+        };
+        return {
+            userName,
+            rooms: roomsWithCounts.map((room) => ({
+                name: room.name,
+                area_id: room.area_id,
+                ...(buckets.get(room.area_id) || empty),
+            })),
+        };
+    }, [entities, registryDevices, registryEntities, sensorMappings, entityVisibility, roomsWithCounts, userName]);
+
+    const doorSensors = useMemo(
+        () => lockModalContactSensors(entities, sensorMappings),
+        [entities, sensorMappings],
+    );
     const doorOpeners = useMemo(() => doorOpenScripts(entities), [entities]);
 
     const homeLocks = useMemo(() => {
@@ -1484,6 +1592,7 @@ export default function DashboardV2Tablet() {
                             || l.entity_id,
                     },
                     area_id: room.area_id,
+                    externalSwitchEntityId: l.externalSwitchEntityId || null,
                 });
             }
         }
@@ -1603,136 +1712,7 @@ export default function DashboardV2Tablet() {
                     {/* Voice Conversation */}
                     {showVoiceAssistant && <VoiceConversation
                         onCommand={handleVoiceCommand}
-                        context={{
-                            userName: userName,
-                            time: new Date().toLocaleTimeString(),
-                            rooms: roomsWithCounts.map(room => ({
-                                name: room.name,
-                                area_id: room.area_id,
-                                lights: registryEntities
-                                    .filter(re => {
-                                        const areaDevices = registryDevices.filter(d => d.area_id === room.area_id);
-                                        const areaDeviceIds = areaDevices.map(d => d.id);
-                                        return (re.area_id === room.area_id || (re.device_id && areaDeviceIds.includes(re.device_id)))
-                                            && re.entity_id.startsWith('light.');
-                                    })
-                                    .map(re => {
-                                        const entity = entities.find(e => e.entity_id === re.entity_id);
-                                        return {
-                                            entity_id: re.entity_id,
-                                            friendly_name: entity?.attributes?.friendly_name || re.entity_id,
-                                            state: entity?.state || 'unknown'
-                                        };
-                                    }),
-                                climate: registryEntities
-                                    .filter(re => {
-                                        const areaDevices = registryDevices.filter(d => d.area_id === room.area_id);
-                                        const areaDeviceIds = areaDevices.map(d => d.id);
-                                        return (re.area_id === room.area_id || (re.device_id && areaDeviceIds.includes(re.device_id)))
-                                            && re.entity_id.startsWith('climate.');
-                                    })
-                                    .map(re => {
-                                        const entity = entities.find(e => e.entity_id === re.entity_id);
-                                        return {
-                                            entity_id: re.entity_id,
-                                            friendly_name: entity?.attributes?.friendly_name || re.entity_id,
-                                            state: entity?.state || 'unknown',
-                                            temperature: entity?.attributes?.current_temperature,
-                                            target_temp: entity?.attributes?.temperature
-                                        };
-                                    }),
-                                covers: registryEntities
-                                    .filter(re => {
-                                        const areaDevices = registryDevices.filter(d => d.area_id === room.area_id);
-                                        const areaDeviceIds = areaDevices.map(d => d.id);
-                                        return (re.area_id === room.area_id || (re.device_id && areaDeviceIds.includes(re.device_id)))
-                                            && re.entity_id.startsWith('cover.');
-                                    })
-                                    .map(re => {
-                                        const entity = entities.find(e => e.entity_id === re.entity_id);
-                                        return {
-                                            entity_id: re.entity_id,
-                                            friendly_name: entity?.attributes?.friendly_name || re.entity_id,
-                                            state: entity?.state || 'unknown',
-                                            current_position: entity?.attributes?.current_position
-                                        };
-                                    }),
-                                media: registryEntities
-                                    .filter(re => {
-                                        const areaDevices = registryDevices.filter(d => d.area_id === room.area_id);
-                                        const areaDeviceIds = areaDevices.map(d => d.id);
-                                        return (re.area_id === room.area_id || (re.device_id && areaDeviceIds.includes(re.device_id)))
-                                            && re.entity_id.startsWith('media_player.');
-                                    })
-                                    .map(re => {
-                                        const entity = entities.find(e => e.entity_id === re.entity_id);
-                                        return {
-                                            entity_id: re.entity_id,
-                                            friendly_name: entity?.attributes?.friendly_name || re.entity_id,
-                                            state: entity?.state || 'unknown'
-                                        };
-                                    }),
-                                switches: registryEntities
-                                    .filter(re => {
-                                        const areaDevices = registryDevices.filter(d => d.area_id === room.area_id);
-                                        const areaDeviceIds = areaDevices.map(d => d.id);
-                                        return (re.area_id === room.area_id || (re.device_id && areaDeviceIds.includes(re.device_id)))
-                                            && re.entity_id.startsWith('switch.');
-                                    })
-                                    .map(re => {
-                                        const entity = entities.find(e => e.entity_id === re.entity_id);
-                                        return {
-                                            entity_id: re.entity_id,
-                                            friendly_name: entity?.attributes?.friendly_name || re.entity_id,
-                                            state: entity?.state || 'unknown'
-                                        };
-                                    }),
-                                sensors: registryEntities
-                                    .filter(re => {
-                                        const areaDevices = registryDevices.filter(d => d.area_id === room.area_id);
-                                        const areaDeviceIds = areaDevices.map(d => d.id);
-                                        return (re.area_id === room.area_id || (re.device_id && areaDeviceIds.includes(re.device_id)))
-                                            && re.entity_id.startsWith('sensor.')
-                                            && !re.entity_id.includes('signal_strength')
-                                            && !re.entity_id.includes('battery')
-                                            && isShownToLayUser(
-                                                re.entity_id,
-                                                sensorMappings.find((item) => item.entity_id === re.entity_id)
-                                                    || entityVisibility.find((item) => item.entity_id === re.entity_id),
-                                            );
-                                    })
-                                    .map(re => {
-                                        const entity = entities.find(e => e.entity_id === re.entity_id);
-                                        return {
-                                            entity_id: re.entity_id,
-                                            friendly_name: entity?.attributes?.friendly_name || re.entity_id,
-                                            state: entity?.state || 'unknown',
-                                            unit: entity?.attributes?.unit_of_measurement
-                                        };
-                                    }),
-                                binary_sensors: registryEntities
-                                    .filter(re => {
-                                        const areaDevices = registryDevices.filter(d => d.area_id === room.area_id);
-                                        const areaDeviceIds = areaDevices.map(d => d.id);
-                                        return (re.area_id === room.area_id || (re.device_id && areaDeviceIds.includes(re.device_id)))
-                                            && re.entity_id.startsWith('binary_sensor.')
-                                            && isShownToLayUser(
-                                                re.entity_id,
-                                                sensorMappings.find((item) => item.entity_id === re.entity_id)
-                                                    || entityVisibility.find((item) => item.entity_id === re.entity_id),
-                                            );
-                                    })
-                                    .map(re => {
-                                        const entity = entities.find(e => e.entity_id === re.entity_id);
-                                        return {
-                                            entity_id: re.entity_id,
-                                            friendly_name: entity?.attributes?.friendly_name || re.entity_id,
-                                            state: entity?.state || 'unknown',
-                                            device_class: entity?.attributes?.device_class
-                                        };
-                                    })
-                            }))
-                        }}
+                        context={{ ...voiceContext, time: new Date().toLocaleTimeString() }}
                     />}
 
 

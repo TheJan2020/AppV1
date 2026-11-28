@@ -77,8 +77,8 @@ export default function ActiveUsersModal({ visible, onClose, user, weather }) {
                             </Text>
                         </View>
                         <View style={{ flex: 1 }}>
-                            <Text style={styles.userName}>{user.userName}</Text>
-                            <Text style={styles.subtitle}>{user.deviceName || 'Unknown device'}</Text>
+                            <Text style={styles.userName} disableTranslation>{user.userName}</Text>
+                            <Text style={styles.subtitle} disableTranslation>{user.deviceName || 'iPhone'}</Text>
                         </View>
                         <TouchableOpacity onPress={onClose}>
                             <X size={24} color={Colors.text} />
@@ -121,7 +121,7 @@ export default function ActiveUsersModal({ visible, onClose, user, weather }) {
                                 <PlatformGlyph platform={user.platform} size={18} />
                                 <View style={styles.infoContent}>
                                     <Text style={styles.infoLabel}>Device</Text>
-                                    <Text style={styles.infoValue}>{user.deviceName || 'Unknown'}</Text>
+                                    <Text style={styles.infoValue} disableTranslation>{user.deviceName || 'iPhone'}</Text>
                                 </View>
                             </View>
                         </View>

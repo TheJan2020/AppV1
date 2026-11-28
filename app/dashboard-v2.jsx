@@ -2,7 +2,8 @@ import { useRef, useState, useEffect, useMemo, useCallback, useContext } from 'r
 import FrigateCameraModal from '../components/DashboardV2/FrigateCameraModal';
 import NotificationModal from '../components/DashboardV2/NotificationModal';
 import ButlerVoiceModal from '../components/DashboardV2/ButlerVoiceModal';
-import { setIntercomUnlockService } from '../services/intercomHaBridge';
+// Intercom disabled for now.
+// import { setIntercomUnlockService } from '../services/intercomHaBridge';
 import { canOpenButlerCall, requestButlerMicPermission, runButlerBackgroundSetup } from '../services/butler/openButlerCall';
 import { registerForPushNotificationsAsync } from '../services/notifications';
 import { startSceneWidgetSync, syncSceneWidgetScenes, isWidgetControl } from '../services/sceneWidget';
@@ -62,7 +63,7 @@ import {
     cachedRoomsForHome,
 } from '../utils/roomAreas';
 import { filterHomeLocks, readHomeAccessFromConfig } from '../utils/homeAccess';
-import { doorContactSensors, doorOpenScripts, doorSensorVisible } from '../utils/haHouseDevices';
+import { doorOpenScripts, lockModalContactSensors } from '../utils/haHouseDevices';
 import {
     fetchAppRole,
     fetchRoleCameras,
@@ -1070,20 +1071,20 @@ export default function DashboardV2() {
     useEffect(() => {
         if (!pendingNotif || handledNotifRef.current) return;
         handledNotifRef.current = true;
-        if (pendingNotif.type === 'intercom' || pendingNotif.data?.type === 'intercom') {
-            if (pendingNotif.data?.event === 'answered') {
-                const who = pendingNotif.data.answeredByName || pendingNotif.body || 'Someone';
-                setAlertNotif({
-                    title: pendingNotif.title || 'Main Door',
-                    body: who.includes('picked') ? who : `${who} picked up the call`,
-                    category: 'intercom',
-                    timestamp: pendingNotif.timestamp,
-                });
-            }
-            // ringing: IntercomCallModal refetches when the app is opened from the push
-            clearNotif();
-            return;
-        }
+        // Intercom pushes disabled for now.
+        // if (pendingNotif.type === 'intercom' || pendingNotif.data?.type === 'intercom') {
+        //     if (pendingNotif.data?.event === 'answered') {
+        //         const who = pendingNotif.data.answeredByName || pendingNotif.body || 'Someone';
+        //         setAlertNotif({
+        //             title: pendingNotif.title || 'Main Door',
+        //             body: who.includes('picked') ? who : `${who} picked up the call`,
+        //             category: 'intercom',
+        //             timestamp: pendingNotif.timestamp,
+        //         });
+        //     }
+        //     clearNotif();
+        //     return;
+        // }
         setAlertNotif(pendingNotif);
         clearNotif();
     }, [pendingNotif, clearNotif]);
@@ -1804,10 +1805,11 @@ export default function DashboardV2() {
         return Promise.resolve();
     }, [systemHealth.canControlHa]);
 
-    useEffect(() => {
-        setIntercomUnlockService(callService);
-        return () => setIntercomUnlockService(null);
-    }, [callService]);
+    // Intercom door-unlock bridge disabled for now.
+    // useEffect(() => {
+    //     setIntercomUnlockService(callService);
+    //     return () => setIntercomUnlockService(null);
+    // }, [callService]);
 
     const handleScenePress = useCallback((sceneId) => {
         console.log('Scene pressed:', sceneId);
@@ -1936,19 +1938,32 @@ export default function DashboardV2() {
                 .replace(/\b\w/g, c => c.toUpperCase());
         };
 
+        const deviceAreaById = new Map();
+        for (const device of registryDevices) {
+            if (device?.id && device.area_id) deviceAreaById.set(device.id, device.area_id);
+        }
+        const deviceCountByArea = new Map();
+        const presenceByArea = new Map();
+        for (const entry of registryEntities) {
+            const deviceArea = entry?.device_id ? deviceAreaById.get(entry.device_id) : null;
+            const areas = new Set();
+            if (entry?.area_id) areas.add(entry.area_id);
+            if (deviceArea) areas.add(deviceArea);
+            const isPresence = entry?.entity_id?.startsWith('binary_sensor.espresense_');
+            for (const areaId of areas) {
+                deviceCountByArea.set(areaId, (deviceCountByArea.get(areaId) || 0) + 1);
+                if (isPresence) presenceByArea.set(areaId, true);
+            }
+        }
+
+        const statsByAreaId = new Map();
         const computeRoomStats = (area) => {
+            const cached = statsByAreaId.get(area.area_id);
+            if (cached) return cached;
             const resolvedArea = {
                 ...area,
                 name: resolveDisplayName(area.area_id, area.name),
             };
-
-            const areaDevices = registryDevices.filter(d => d.area_id === area.area_id);
-            const areaDeviceIds = areaDevices.map(d => d.id);
-            const areaRegEntries = registryEntities.filter(re => {
-                const directMatch = re.area_id === area.area_id;
-                const deviceMatch = re.device_id && areaDeviceIds.includes(re.device_id);
-                return directMatch || deviceMatch;
-            });
 
             const roomEntities = getRoomEntities(
                 resolvedArea,
@@ -1975,13 +1990,11 @@ export default function DashboardV2() {
                 return s === 'open' || s === 'on' || s === 'true' || s === '1';
             }).length;
 
-            const hasPresenceSensor = areaRegEntries.some(re =>
-                re.entity_id.startsWith('binary_sensor.espresense_')
-            );
+            const hasPresenceSensor = presenceByArea.get(area.area_id) === true;
 
-            return {
+            const stats = {
                 ...resolvedArea,
-                deviceCount: areaRegEntries.length,
+                deviceCount: deviceCountByArea.get(area.area_id) || 0,
                 activeLights,
                 activeAC,
                 activeCovers,
@@ -1989,6 +2002,8 @@ export default function DashboardV2() {
                 hasPresenceSensor,
                 _entities: roomEntities,
             };
+            statsByAreaId.set(area.area_id, stats);
+            return stats;
         };
 
         const computedRooms = sourceAreas.map(computeRoomStats);
@@ -2112,6 +2127,7 @@ export default function DashboardV2() {
                             || l.entity_id,
                     },
                     area_id: room.area_id,
+                    externalSwitchEntityId: l.externalSwitchEntityId || null,
                 });
             }
         }
@@ -2184,11 +2200,10 @@ export default function DashboardV2() {
         [roomsWithCounts, registryAreas, availableFloors, selectedFloor]
     );
 
-    const doorSensors = useMemo(() => doorContactSensors(entities).filter((entity) => {
-        const row = sensorMappings.find((item) => item.entity_id === entity.entity_id)
-            || entityVisibility.find((item) => item.entity_id === entity.entity_id);
-        return doorSensorVisible(row);
-    }), [entities, sensorMappings, entityVisibility]);
+    const doorSensors = useMemo(
+        () => lockModalContactSensors(entities, sensorMappings),
+        [entities, sensorMappings],
+    );
     const doorOpeners = useMemo(() => doorOpenScripts(entities), [entities]);
 
     const homeLocks = useMemo(() => filterHomeLocks(entities, {
@@ -2292,6 +2307,7 @@ export default function DashboardV2() {
                 title={alertNotif?.title}
                 body={alertNotif?.body}
                 category={alertNotif?.category}
+                kind={alertNotif?.kind || alertNotif?.data?.kind}
                 level={alertNotif?.level || alertNotif?.data?.level}
                 timestamp={alertNotif?.timestamp}
                 entityId={alertNotif?.entityId || alertNotif?.data?.entity_id || ''}

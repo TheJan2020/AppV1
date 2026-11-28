@@ -477,132 +477,65 @@ function ButlerVoiceModal({ visible, onClose, onSwitchToChat, context }) {
                     setPhase('butler');
                     setStatusHint('');
                     if (!wasSpeaking) {
-                        // Close the user's bubble so butler captions can't attach to it.
-                        // If the user spoke but the caption is still in flight, reserve
-                        // a YOU slot now so Butler's answer cannot render above it.
-                        setMessages((prev) => {
-                            let next = finalizeRole(prev, 'user');
-                            const last = next[next.length - 1];
-                            if (
-                                userTurnPendingRef.current &&
-                                !(last && last.role === 'user')
-                            ) {
-                                next = [
-                                    ...next,
-                                    {
-                                        id: nextMsgId(),
-                                        role: 'user',
-                                        text: DETECTING_CAPTION,
-                                        final: false,
-                                    },
-                                ];
-                            }
-                            return next;
-                        });
+                        // Voice call UI never shows the user's words — only Butler's.
+                        setMessages((prev) => prev.filter((m) => m.role !== 'user'));
                     }
                 });
                 session.on('listening', () => {
                     if (cancelled) return;
                     butlerSpeakingRef.current = false;
-                    setMessages((prev) => finalizeAll(prev.filter((m) => m.role !== 'status' || m.text)));
+                    setMessages((prev) =>
+                        finalizeAll(prev.filter((m) => m.role === 'assistant')),
+                    );
                     if (butlerSpokeRef.current) setPhase('live');
                     setStatusHint('');
                 });
                 session.on('userTurnStarted', () => {
                     if (cancelled) return;
                     userTurnPendingRef.current = true;
-                    setMessages((prev) => {
-                        const withoutStatus = prev.filter((m) => m.role !== 'status');
-                        const last = withoutStatus[withoutStatus.length - 1];
-                        if (last && last.role === 'user' && !last.final) {
-                            return [
-                                ...withoutStatus.slice(0, -1),
-                                { ...last, text: DETECTING_CAPTION },
-                            ];
-                        }
-                        return [
-                            ...finalizeRole(withoutStatus, 'assistant'),
-                            {
-                                id: nextMsgId(),
-                                role: 'user',
-                                text: DETECTING_CAPTION,
-                                final: false,
-                            },
-                        ];
-                    });
+                    butlerSpeakingRef.current = false;
                     setPhase('live');
                     setStatusHint('');
                 });
                 session.on('userTranscript', (text) => {
                     if (cancelled) return;
                     if (isNoiseTranscript(text)) return;
-                    // Drop Gemini's wrong-script English→Hindi phonetics, etc.
                     if (isWrongScriptForCall(text, callLanguageRef.current)) return;
                     const live = normalizeCaption(text);
                     if (!live) return;
-                    setMessages((prev) => {
-                        // Drop speaker-echo of Butler (half-duplex safety net)
-                        if (isButlerEchoOrGreeting(live, prev, lastAssistantTextRef.current)) {
-                            return prev;
-                        }
-                        // Lock once from the first clear utterance — never flip later.
-                        if (!languageLockedRef.current) {
-                            const detected = detectSpokenLanguage(live);
-                            if (detected) {
-                                languageLockedRef.current = true;
-                                callLanguageRef.current = detected;
-                                session.lockCallLanguage(detected);
-                            }
-                        }
-                        // Provisional live caption — backend will replace with polished final
-                        userTurnPendingRef.current = true;
-                        butlerSpeakingRef.current = false;
-                        const cleaned = finalizeRole(
-                            prev.filter((m) => m.role !== 'status'),
-                            'assistant',
-                        );
-                        return mergeTranscript(cleaned, 'user', live);
-                    });
-                    setPhase('live');
-                    setStatusHint('');
-                });
-                session.on('userTranscriptFinal', (text) => {
-                    if (cancelled) return;
-                    // Allow empty finals through so Detecting/"…" placeholders clear.
-                    if (text && isNoiseTranscript(text)) return;
-                    if (text && isWrongScriptForCall(text, callLanguageRef.current)) return;
-                    const finalText = normalizeCaption(text);
-                    if (
-                        finalText &&
-                        isButlerEchoOrGreeting(finalText, [], lastAssistantTextRef.current)
-                    ) {
-                        // Drop echo YOU bubble if live ASR already painted it
-                        setMessages((prev) => {
-                            const last = prev[prev.length - 1];
-                            if (
-                                last?.role === 'user' &&
-                                isButlerEchoOrGreeting(
-                                    last.text,
-                                    prev,
-                                    lastAssistantTextRef.current,
-                                )
-                            ) {
-                                return prev.slice(0, -1);
-                            }
-                            return prev;
-                        });
+                    if (isButlerEchoOrGreeting(live, [], lastAssistantTextRef.current)) {
+                        setPhase('live');
                         return;
                     }
-                    if (finalText && !languageLockedRef.current) {
-                        const detected = detectSpokenLanguage(finalText);
+                    if (!languageLockedRef.current) {
+                        const detected = detectSpokenLanguage(live);
                         if (detected) {
                             languageLockedRef.current = true;
                             callLanguageRef.current = detected;
                             session.lockCallLanguage(detected);
                         }
                     }
-                    if (finalText) userTurnPendingRef.current = false;
-                    setMessages((prev) => applyFinalUserCaption(prev, finalText));
+                    userTurnPendingRef.current = true;
+                    butlerSpeakingRef.current = false;
+                    setMessages((prev) => prev.filter((m) => m.role === 'assistant'));
+                    setPhase('live');
+                    setStatusHint('');
+                });
+                session.on('userTranscriptFinal', (text) => {
+                    if (cancelled) return;
+                    const finalText = normalizeCaption(text);
+                    if (finalText && !isNoiseTranscript(finalText) && !isWrongScriptForCall(finalText, callLanguageRef.current)) {
+                        if (!languageLockedRef.current) {
+                            const detected = detectSpokenLanguage(finalText);
+                            if (detected) {
+                                languageLockedRef.current = true;
+                                callLanguageRef.current = detected;
+                                session.lockCallLanguage(detected);
+                            }
+                        }
+                        userTurnPendingRef.current = false;
+                    }
+                    setMessages((prev) => prev.filter((m) => m.role === 'assistant'));
                     setPhase('live');
                 });
                 session.on('assistantTranscript', (text) => {
@@ -616,20 +549,8 @@ function ButlerVoiceModal({ visible, onClose, onSwitchToChat, context }) {
                     butlerSpeakingRef.current = true;
                     lastAssistantTextRef.current = live;
                     setMessages((prev) => {
-                        // If a YOU bubble already has this butler line (echo), remove it
-                        const withoutEcho = prev.filter(
-                            (m) =>
-                                !(
-                                    m.role === 'user' &&
-                                    isButlerEchoOrGreeting(m.text, [{ role: 'assistant', text: live }], live)
-                                ),
-                        );
-                        // Finalize prior YOU before Butler caption grows
-                        const cleaned = finalizeRole(
-                            withoutEcho.filter((m) => m.role !== 'status'),
-                            'user',
-                        );
-                        return mergeTranscript(cleaned, 'assistant', live);
+                        const butlerOnly = prev.filter((m) => m.role === 'assistant');
+                        return mergeTranscript(butlerOnly, 'assistant', live);
                     });
                     setPhase('butler');
                     setStatusHint('');
@@ -769,6 +690,9 @@ function ButlerVoiceModal({ visible, onClose, onSwitchToChat, context }) {
     const showRingRipple = phase === 'ringing';
     const avatarPulse = phase === 'live' || phase === 'butler';
     const routeControlsEnabled = phase !== 'error';
+    const visibleMessages = messages.filter(
+        (m) => m.role === 'assistant' && m.text && m.text !== DETECTING_CAPTION,
+    );
 
     return (
         <Modal
@@ -828,12 +752,8 @@ function ButlerVoiceModal({ visible, onClose, onSwitchToChat, context }) {
                         contentContainerStyle={styles.transcriptContent}
                         showsVerticalScrollIndicator={false}
                     >
-                        {messages.length === 0 ? (
-                            <Text style={styles.transcriptEmpty}>
-                                Your conversation will appear here
-                            </Text>
-                        ) : (
-                            messages.map((m) => {
+                        {visibleMessages.length === 0 ? null : (
+                            visibleMessages.map((m) => {
                                 if (m.role === 'status') {
                                     return (
                                         <View key={m.id} style={styles.statusBubble}>

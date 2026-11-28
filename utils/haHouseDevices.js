@@ -46,12 +46,23 @@ export function doorContactSensors(entities = []) {
     ));
 }
 
-/** Door contacts stay on the locks sheet unless Ignore or Hide was saved. */
-export function doorSensorVisible(row) {
-    if (row?.ignored === 1 || row?.ignored === true || row?.ignored === '1') return false;
-    const flag = row?.showInApp;
-    if (flag === 0 || flag === false || flag === '0') return false;
-    return true;
+const LOCK_MODAL_SENSOR_TYPES = new Set(['door', 'window', 'shutter', 'opening', 'garage_door']);
+
+/** Lock sheet sensors are only the door, window, and shutter sensors chosen in admin. */
+export function lockModalContactSensors(entities = [], sensorMappings = []) {
+    const chosen = new Set();
+    for (const row of sensorMappings || []) {
+        const type = String(row?.sensorType || '').toLowerCase();
+        if (!row?.entity_id || !LOCK_MODAL_SENSOR_TYPES.has(type)) continue;
+        if (row.ignored === 1 || row.ignored === true || row.ignored === '1') continue;
+        if (row.showInApp === 0 || row.showInApp === false || row.showInApp === '0') continue;
+        chosen.add(row.entity_id);
+    }
+    return entities.filter((entity) => (
+        entity?.entity_id
+        && chosen.has(entity.entity_id)
+        && entity.state !== 'unavailable'
+    ));
 }
 
 /** Momentary door openers. This house uses a script instead of a lock entity. */

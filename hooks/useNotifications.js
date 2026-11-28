@@ -53,6 +53,7 @@ export default function useNotifications(adminUrl, haToken, { enabled = false } 
                     title:     n.title    || '',
                     body:      n.body     || '',
                     category:  n.category || 'default',
+                    kind:      n.kind || '',
                     level:     n.level || levelFromCategory(n.category),
                     timestamp: n.timestamp,
                     read:      false,

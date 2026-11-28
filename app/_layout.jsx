@@ -10,8 +10,9 @@ import { useFonts } from 'expo-font';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { PushNotifProvider } from '../services/NotifContext';
 import { preloadLocalLightIcons } from '../utils/lightTypeAssets';
-import { startNativeIncomingCalls } from '../services/notifications';
-import IntercomHost from '../components/DashboardV2/IntercomHost';
+// Intercom disabled for now.
+// import { startNativeIncomingCalls } from '../services/notifications';
+// import IntercomHost from '../components/DashboardV2/IntercomHost';
 import { CF } from '../utils/typography';
 import * as SplashScreen from 'expo-splash-screen';
 import * as SecureStore from 'expo-secure-store';
@@ -92,7 +93,7 @@ export default function RootLayout() {
     }, []);
 
     useEffect(() => {
-        startNativeIncomingCalls();
+        // startNativeIncomingCalls(); // intercom disabled for now
         preloadLocalLightIcons().catch(() => {});
         (async () => {
             try {
@@ -154,6 +155,7 @@ export default function RootLayout() {
                             <PurpleTopGlow />
                         </>
                     ) : null}
+                    {/* Intercom disabled for now.
                     <View
                         pointerEvents="box-none"
                         collapsable={false}
@@ -169,6 +171,7 @@ export default function RootLayout() {
                     >
                         <IntercomHost />
                     </View>
+                    */}
                 </GestureHandlerRootView>
             </ErrorBoundary>
         </PushNotifProvider>

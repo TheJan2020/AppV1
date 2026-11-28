@@ -1,7 +1,7 @@
-import * as Device from 'expo-device';
 import * as Application from 'expo-application';
 import { Platform } from 'react-native';
 import { authFetch } from '../utils/authFetch';
+import { currentDeviceLabel } from '../utils/deviceLabel';
 
 let cachedDevice = null;
 
@@ -17,7 +17,7 @@ async function deviceInfo() {
     }
     cachedDevice = {
         deviceId: deviceId || '',
-        deviceName: Device.deviceName || Device.modelName || 'phone',
+        deviceName: currentDeviceLabel(),
         platform: Platform.OS,
     };
     return cachedDevice;

@@ -47,6 +47,20 @@ export function isWidgetControl(entityId) {
     return Object.prototype.hasOwnProperty.call(WIDGET_CONTROL_LABELS, domain);
 }
 
+/** Keep a real name. Turn "light.gf_demo_track_light" into words. */
+export function widgetDisplayName(name, entityId) {
+    const raw = String(name || '').trim();
+    const id = String(entityId || '').trim();
+    const looksLikeId = !raw || raw === id || (raw.includes('.') && !raw.includes(' '));
+    if (!looksLikeId) return raw;
+    const tail = (raw.includes('.') ? raw.split('.').pop() : id.split('.').pop()) || raw || id;
+    return tail
+        .replace(/_/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
 export function widgetControlLabel(entityId) {
     const domain = String(entityId || '').split('.')[0];
     return WIDGET_CONTROL_LABELS[domain] || 'Control';
@@ -163,7 +177,7 @@ async function applyWidgetSelection(scenes) {
     }
     const picked = [];
     for (const id of selected) {
-        const scene = byId.get(id) || { entity_id: id, name: id };
+        const scene = byId.get(id) || { entity_id: id, name: widgetDisplayName('', id) };
         if (!scene.entity_id) continue;
         picked.push(scene);
         if (picked.length >= MAX_QUICK_SCENES) break;
@@ -229,7 +243,7 @@ async function fetchSelectedQuickScenes() {
         ? saved.slice(0, MAX_QUICK_SCENES)
         : data.map((scene) => scene?.entity_id).filter(Boolean).slice(0, MAX_QUICK_SCENES);
     if (!ids.length || !haUrl) {
-        return ids.map((id) => ({ entity_id: id, name: id }));
+        return ids.map((id) => ({ entity_id: id, name: widgetDisplayName('', id) }));
     }
 
     const haBase = haUrl.replace(/\/+$/, '');
@@ -238,14 +252,14 @@ async function fetchSelectedQuickScenes() {
             const stateRes = await fetch(`${haBase}/api/states/${encodeURIComponent(id)}`, {
                 headers: { Authorization: `Bearer ${haToken}` },
             });
-            if (!stateRes.ok) return { entity_id: id, name: id };
+            if (!stateRes.ok) return { entity_id: id, name: widgetDisplayName('', id) };
             const state = await stateRes.json().catch(() => null);
             return {
                 entity_id: id,
-                name: state?.attributes?.friendly_name || id,
+                name: widgetDisplayName(state?.attributes?.friendly_name, id),
             };
         } catch {
-            return { entity_id: id, name: id };
+            return { entity_id: id, name: widgetDisplayName('', id) };
         }
     }));
 }

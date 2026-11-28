@@ -93,13 +93,13 @@ export default function ActiveUsersSheetModal({
                 </View>
 
                 <View style={{ flex: 1, gap: 4 }}>
-                    <Text style={styles.rowName} numberOfLines={1}>
+                    <Text style={styles.rowName} numberOfLines={1} disableTranslation>
                         {user.userName || 'Unknown user'}
                     </Text>
                     <View style={styles.deviceLine}>
                         <PlatformGlyph platform={user.platform} size={13} />
-                        <Text style={styles.deviceText} numberOfLines={1}>
-                            {user.deviceName || 'Unknown device'}
+                        <Text style={styles.deviceText} numberOfLines={1} disableTranslation>
+                            {user.deviceName || 'iPhone'}
                         </Text>
                     </View>
                 </View>

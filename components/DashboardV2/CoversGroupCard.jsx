@@ -32,7 +32,7 @@ import * as Haptics from 'expo-haptics';
 import CoverCard, { AllLayersCoverCard } from './CoverCard';
 import CoverLayerFilter from './CoverLayerFilter';
 import { Heading, CF, RoomDeviceStatus } from '../../utils/typography';
-import { groupCoversByWindow, layersForWindow, defaultLayerTab, ALL_LAYERS_ID, isMasterCover, readCoverOpenPercent, uiOpenPercentToHaPosition, isCoverUiOpen } from '../../utils/coverWindows';
+import { groupCoversByWindow, layersForWindow, defaultLayerTab, ALL_LAYERS_ID, COVER_LAYER_Z_ORDER, isMasterCover, readCoverOpenPercent, uiOpenPercentToHaPosition, isCoverUiOpen } from '../../utils/coverWindows';
 import { toggleCoverWindow, toggleCoverEntities } from '../../utils/coverWindowControl';
 import SmoothSlider, { SMOOTH_SLIDER_THUMB as THUMB, SMOOTH_SLIDER_TRACK as TRACK } from './SmoothSlider';
 import RoomGroupIconButton, { ROOM_GROUP_ICON_GLYPH_SIZE } from './RoomGroupIconButton';
@@ -52,6 +52,25 @@ function getPosition(cover) {
 
 function isActive(cover) {
     return isCoverUiOpen(cover);
+}
+
+/** One dot per curtain layer (chiffon, blackout), not per duplicate HA entity. */
+function coversForDots(covers) {
+    const byKey = new Map();
+    for (const cover of covers) {
+        const layer = cover?.coverLayer || null;
+        const key = layer
+            ? `${cover.windowId || 'room'}|${layer}`
+            : (cover?.entity_id || '');
+        if (!key) continue;
+        const prev = byKey.get(key);
+        if (!prev || (isActive(cover) && !isActive(prev))) byKey.set(key, cover);
+    }
+    return [...byKey.values()].sort((a, b) => {
+        const ai = COVER_LAYER_Z_ORDER.indexOf(a.coverLayer);
+        const bi = COVER_LAYER_Z_ORDER.indexOf(b.coverLayer);
+        return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+    });
 }
 
 /** Returns true for any curtain cover type (treated as window when ungrouped) */
@@ -338,13 +357,8 @@ export default function CoversGroupCard({
     // ── Master curtain detection ──────────────────────────────────────────
     const masterCover      = covers.find(isMasterCover);
     const individualCovers = covers.filter(c => !isMasterCover(c));
-    // Master: open/closed from its position only. Else: any individual cover open.
-    const groupIsOpen = masterCover
-        ? isCoverUiOpen(masterCover)
-        : individualCovers.some(isActive);
-    const masterPos        = masterCover ? getPosition(masterCover) : 50;
+    const masterPos        = masterCover ? getPosition(masterCover) : 0;
 
-    const openCount = individualCovers.filter(c => isActive(c)).length;
     const [groupToggling, setGroupToggling] = useState(false);
 
     const { windowGroups, ungrouped } = useMemo(
@@ -352,6 +366,25 @@ export default function CoversGroupCard({
         [individualCovers, coverWindows, room, roomEntityIds],
     );
     const hasWindowGroups = windowGroups.length > 0;
+    const dotCovers = useMemo(() => {
+        const pool = hasWindowGroups
+            ? windowGroups.flatMap((group) => group.covers.map((cover) => ({
+                ...cover,
+                windowId: cover.windowId || group.window?.id,
+            })))
+            : individualCovers;
+        return coversForDots(pool);
+    }, [hasWindowGroups, windowGroups, individualCovers]);
+    const openCount = dotCovers.filter(isActive).length;
+    // Dots follow chiffon / blackout. A leftover master position must not
+    // show the room as open when those curtains are closed.
+    const groupIsOpen = openCount > 0;
+    const sliderValue = groupIsOpen
+        ? Math.round(Math.max(
+            ...dotCovers.filter(isActive).map(getPosition),
+            masterCover && isCoverUiOpen(masterCover) ? masterPos : 0,
+        ))
+        : 0;
 
     // ── Header icon → master curtain, or toggle all room covers via API ───
     const handleMasterToggle = async () => {
@@ -413,12 +446,12 @@ export default function CoversGroupCard({
                 </View>
             </View>
 
-            <DotsRow covers={individualCovers} />
+            <DotsRow covers={dotCovers} />
 
             {masterCover && (
                 <View style={styles.sliderSection}>
                     <PositionSlider
-                        value={masterPos}
+                        value={sliderValue}
                         onRelease={handlePositionRelease}
                         onDragStart={onSliderDragStart}
                         onDragEnd={onSliderDragEnd}

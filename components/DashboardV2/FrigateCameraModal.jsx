@@ -579,8 +579,8 @@ export default function FrigateCameraModal({
                         {liveWatchers.length === 0 ? (
                             <Text style={styles.dimText}>No one else is watching this camera.</Text>
                         ) : liveWatchers.map((row, index) => (
-                            <Text key={`${row.userId || row.userName}-${index}`} style={styles.historyName}>
-                                {row.userName || 'Someone'} · {row.deviceName || row.platform || 'phone'}
+                            <Text key={`${row.userId || row.userName}-${index}`} style={styles.historyName} disableTranslation>
+                                {row.userName || 'Someone'} · {row.deviceName || row.platform || 'iPhone'}
                             </Text>
                         ))}
                     </View>

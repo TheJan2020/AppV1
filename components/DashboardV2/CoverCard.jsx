@@ -21,7 +21,10 @@ import { coversInStackOrder, inferCoverLayer, shouldShowLayerInAllTab, readCover
 import CoverWindowSky from './CoverWindowSky';
 
 function readCoverPosition(cover) {
-    return readCoverOpenPercent(cover);
+    const pos = readCoverOpenPercent(cover);
+    const state = String(cover?.stateObj?.state || cover?.state || '').toLowerCase();
+    if (state === 'closed' || pos < 5) return 0;
+    return pos;
 }
 
 const SLAT_BAR_HEIGHT = PLEAT_BAR_WIDTH;

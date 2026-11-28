@@ -1,4 +1,4 @@
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ImageBackground, Image } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ImageBackground, Image, I18nManager } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { BlurView } from 'expo-blur';
 import { X, Fan, ChevronLeft, Droplets, Thermometer, DoorOpen, DoorClosed, Lock, LockOpen, Power, Play, Zap, ChevronDown, ChevronUp, Monitor, Edit2 } from 'lucide-react-native';
@@ -33,6 +33,7 @@ import useDeviceType from '../../hooks/useDeviceType';
 import { lightSupportsBrightness } from '../../utils/lightCapabilities';
 import { findAdaptiveLightingForRoom, isAdaptiveLightingMainEntity } from '../../utils/adaptiveLighting';
 import { buildLightColorTempPayload, buildLightRgbPayload } from '../../utils/lightServicePayload';
+import { commandLightWithSwitch } from '../../utils/lightExternalSwitch';
 import { windowsForRoom } from '../../utils/coverWindows';
 import { filterCamerasForRole } from '../../services/appRole';
 import { getLightMapping } from '../../utils/lightMappingsClient';
@@ -173,7 +174,7 @@ function LightCard({ light, onToggle, onBrightnessChange, onLongPress, needsChan
     const handleGestureEvent = (event) => {
         if (!supportsBrightness || !isOn) return;
         const width = 160;
-        const delta = event.nativeEvent.translationX;
+        const delta = event.nativeEvent.translationX * (I18nManager.isRTL ? -1 : 1);
         const change = (delta / width) * 255;
         let newB = slideStartBrightness.current + change;
         newB = Math.max(1, Math.min(255, newB));
@@ -273,7 +274,9 @@ function LightCard({ light, onToggle, onBrightnessChange, onLongPress, needsChan
                     activeOpacity={0.9}
                 >
                     {supportsBrightness && isOn && (
-                        <View style={[styles.sliderFill, { width: fillWidth, backgroundColor: activeColor, opacity: 0.2 }]} />
+                        <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.ltrFill]}>
+                            <View style={[styles.sliderFill, { width: fillWidth, backgroundColor: activeColor, opacity: 0.2 }]} />
+                        </View>
                     )}
                     {isOn && <View style={[styles.activeCurve, { backgroundColor: activeColor }]} />}
 
@@ -463,6 +466,11 @@ export default function RoomDetailView({
         return onToggle?.(domain, serviceName, data);
     };
 
+    // A light with a `*_switch` companion is powered by that switch.
+    const controlLight = (serviceName, data) => {
+        commandLightWithSwitch(data?.entity_id, serviceName, data, allEntities, guardedToggle);
+    };
+
     const checkNeedsChange = (entityId) => {
         const pref = preferences.find(p => p.entity_id === entityId);
         return pref ? pref.needs_change : false;
@@ -534,40 +542,40 @@ export default function RoomDetailView({
 
     const handleUpdate = (entityId, payload) => {
         if (payload.toggle) {
-            // Power toggle from modal header
             const light = lights.find(l => l.entity_id === entityId);
-            if (onToggle) onToggle('light', 'toggle', { entity_id: entityId });
+            const isOn = light?.stateObj?.state === 'on';
+            controlLight(isOn ? 'turn_off' : 'turn_on', { entity_id: entityId });
             return;
         }
         if (!onToggle) return;
         const entity = resolveLightEntity(entityId);
         if (payload.brightness !== undefined) {
-            onToggle('light', 'turn_on', { entity_id: entityId, brightness: payload.brightness });
+            controlLight('turn_on', { entity_id: entityId, brightness: payload.brightness });
             return;
         }
         if (payload.kelvin !== undefined) {
-            onToggle('light', 'turn_on', buildLightColorTempPayload(entityId, entity, payload.kelvin));
+            controlLight('turn_on', buildLightColorTempPayload(entityId, entity, payload.kelvin));
             return;
         }
         if (payload.rgb_color !== undefined) {
-            onToggle('light', 'turn_on', buildLightRgbPayload(entityId, entity, payload.rgb_color));
+            controlLight('turn_on', buildLightRgbPayload(entityId, entity, payload.rgb_color));
         }
     };
 
     const handleBrightness = (entityId, brightness) => {
-        if (onToggle) onToggle('light', 'turn_on', { entity_id: entityId, brightness: brightness });
+        controlLight('turn_on', { entity_id: entityId, brightness: brightness });
     };
 
     const handleColorTemp = (entityId, kelvin) => {
         if (!onToggle) return;
         const entity = resolveLightEntity(entityId);
-        onToggle('light', 'turn_on', buildLightColorTempPayload(entityId, entity, kelvin));
+        controlLight('turn_on', buildLightColorTempPayload(entityId, entity, kelvin));
     };
 
     const handleRgb = (entityId, rgb) => {
         if (!onToggle) return;
         const entity = resolveLightEntity(entityId);
-        onToggle('light', 'turn_on', buildLightRgbPayload(entityId, entity, rgb));
+        controlLight('turn_on', buildLightRgbPayload(entityId, entity, rgb));
     };
 
     const adaptiveLighting = useMemo(() => {
@@ -616,8 +624,12 @@ export default function RoomDetailView({
 
             switch (domain) {
                 case 'light':
-                    service = entity.preferred_state === 'on' ? 'turn_on' : 'turn_off';
-                    break;
+                    controlLight(
+                        entity.preferred_state === 'on' ? 'turn_on' : 'turn_off',
+                        { entity_id: entity.entity_id },
+                    );
+                    await new Promise(resolve => setTimeout(resolve, 200));
+                    continue;
                 case 'fan':
                     service = entity.preferred_state === 'on' ? 'turn_on' : 'turn_off';
                     break;
@@ -710,10 +722,10 @@ export default function RoomDetailView({
                             // "catch up". Using the actual current state removes that gap.
                             const current = actualLightEntities.find((l) => l.entity_id === id);
                             const isOn = current?.stateObj?.state === 'on';
-                            guardedToggle('light', isOn ? 'turn_off' : 'turn_on', { entity_id: id });
+                            controlLight(isOn ? 'turn_off' : 'turn_on', { entity_id: id });
                         }}
                         onTurnOn={(id, params) => {
-                            guardedToggle('light', 'turn_on', { entity_id: id, ...params });
+                            controlLight('turn_on', { entity_id: id, ...params });
                         }}
                         onBrightnessChange={handleBrightness}
                         onColorTempChange={handleColorTemp}
@@ -1749,6 +1761,9 @@ const styles = StyleSheet.create({
         height: 80,
         overflow: 'hidden',
         position: 'relative',
+    },
+    ltrFill: {
+        direction: 'ltr',
     },
     sliderFill: {
         position: 'absolute',

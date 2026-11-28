@@ -57,9 +57,13 @@ export default function SmoothSlider({
     thumbSize = THUMB,
     sliderHeight = SLIDER_H,
 }) {
+    const trackRef = useRef(null);
     const trackW = useSharedValue(0);
+    const trackPageX = useSharedValue(0);
+    const trackReady = useSharedValue(0);
     const raw = useSharedValue(value);
     const startRaw = useSharedValue(value);
+    const originX = useSharedValue(0);
     const dragActive = useSharedValue(0);
 
     const isDraggingRef = useRef(false);
@@ -116,7 +120,8 @@ export default function SmoothSlider({
                 return;
             }
             const thumbX = clamp((raw.value / max) * w - thumbSize / 2, 0, w - thumbSize);
-            const tx = e.allTouches[0].x;
+            const touch = e.allTouches[0];
+            const tx = trackReady.value ? touch.absoluteX - trackPageX.value : touch.x;
             if (tx >= thumbX - THUMB_HIT_PAD && tx <= thumbX + thumbSize + THUMB_HIT_PAD) {
                 startRaw.value = raw.value;
                 state.activate();
@@ -124,8 +129,9 @@ export default function SmoothSlider({
                 state.fail();
             }
         })
-        .onBegin(() => {
+        .onBegin((e) => {
             'worklet';
+            originX.value = e.absoluteX;
             dragActive.value = 1;
             runOnJS(beginDrag)();
             runOnJS(fireHaptic)();
@@ -134,8 +140,10 @@ export default function SmoothSlider({
             'worklet';
             const w = trackW.value;
             if (w <= 0) return;
+            // Screen X, so Arabic layout cannot reverse the drag.
+            const dx = e.absoluteX - originX.value;
             raw.value = clamp(
-                startRaw.value + (e.translationX / w) * max,
+                startRaw.value + (dx / w) * max,
                 minVal,
                 max,
             );
@@ -178,16 +186,29 @@ export default function SmoothSlider({
 
     const bubbleBottom = sliderHeight + 2;
 
+    const rememberTrack = () => {
+        const node = trackRef.current;
+        if (!node || typeof node.measureInWindow !== 'function') return;
+        node.measureInWindow((x, _y, w) => {
+            if (typeof x !== 'number') return;
+            trackPageX.value = x;
+            if (w > 0) trackW.value = w;
+            trackReady.value = 1;
+        });
+    };
+
     return (
-        <View pointerEvents="box-none">
+        <View pointerEvents="box-none" style={styles.ltr}>
             {showPctLabel && (
                 <LivePercent raw={raw} max={max} seed={value} style={styles.pctLabel} />
             )}
             <GestureDetector gesture={pan}>
                 <Animated.View
+                    ref={trackRef}
                     style={[styles.wrap, { height: sliderHeight }]}
                     onLayout={(e) => {
                         trackW.value = e.nativeEvent.layout.width;
+                        rememberTrack();
                     }}
                 >
                     <View style={StyleSheet.absoluteFill} pointerEvents="none">
@@ -249,6 +270,9 @@ export const SMOOTH_SLIDER_THUMB = THUMB;
 export const SMOOTH_SLIDER_TRACK = TRACK;
 
 const styles = StyleSheet.create({
+    ltr: {
+        direction: 'ltr',
+    },
     pctLabel: {
         color: 'rgba(255,255,255,0.45)',
         fontSize: 11,

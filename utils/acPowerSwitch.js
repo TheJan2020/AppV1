@@ -172,12 +172,16 @@ export function attachAcPowerSwitches(climates, switches, allEntities = []) {
         used.add(row.switchId);
     }
 
+    const stateById = new Map();
+    for (const entity of entities || []) {
+        if (entity?.entity_id && !stateById.has(entity.entity_id)) stateById.set(entity.entity_id, entity);
+    }
     const nextClimates = climateList.map((climate) => {
         const sw = pairByClimate.get(climate.entity_id);
         if (!sw) {
             return { ...climate, powerSwitchEntityId: null, powerSwitchStateObj: null };
         }
-        const live = entities.find((e) => e.entity_id === sw.entity_id)
+        const live = stateById.get(sw.entity_id)
             || sw.stateObj
             || sw;
         return {
@@ -278,14 +282,17 @@ export function applyClimatePower(climate, wantOn, onUpdate, hvacMode = 'cool') 
 /** Same climates the room cards count — used by the home AC sheet and snowflake badge. */
 export function collectRoomClimatesForModal(rooms = [], allEntities = []) {
     const byId = new Map();
-    const all = Array.isArray(allEntities) ? allEntities : [];
+    const stateById = new Map();
+    for (const entity of Array.isArray(allEntities) ? allEntities : []) {
+        if (entity?.entity_id && !stateById.has(entity.entity_id)) stateById.set(entity.entity_id, entity);
+    }
     for (const room of Array.isArray(rooms) ? rooms : []) {
         for (const c of room?._entities?.climates || []) {
             if (!c?.entity_id || byId.has(c.entity_id)) continue;
-            const stateObj = c.stateObj || all.find((e) => e.entity_id === c.entity_id);
+            const stateObj = c.stateObj || stateById.get(c.entity_id);
             if (!stateObj || stateObj.state === 'unavailable') continue;
             const swId = c.powerSwitchEntityId || null;
-            const swLive = (swId && all.find((e) => e.entity_id === swId))
+            const swLive = (swId && stateById.get(swId))
                 || c.powerSwitchStateObj
                 || null;
             byId.set(c.entity_id, {

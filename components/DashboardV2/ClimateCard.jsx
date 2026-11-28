@@ -913,6 +913,7 @@ const s = StyleSheet.create({
         justifyContent: 'center',
         gap: 28,
         marginBottom: 24,
+        direction: 'ltr',
     },
     tempRowEmbedded: {
         marginBottom: 16,
@@ -931,6 +932,7 @@ const s = StyleSheet.create({
     tempCenter: {
         flexDirection: 'row',
         alignItems: 'flex-start',
+        direction: 'ltr',
     },
     tempNum: {
         fontSize: 52,

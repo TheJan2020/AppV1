@@ -153,13 +153,13 @@ export default function ActiveUsersWidget({ weather, span = 2, totalColumns = 4,
 
                                     {/* User Info */}
                                     <View style={styles.userInfo}>
-                                        <Text style={styles.userName} numberOfLines={1}>
+                                        <Text style={styles.userName} numberOfLines={1} disableTranslation>
                                             {user.userName}
                                         </Text>
                                         <View style={styles.platformRow}>
                                             <PlatformGlyph platform={user.platform} size={12} framed={false} />
-                                            <Text style={styles.deviceName} numberOfLines={1}>
-                                                {user.deviceName || 'Unknown'}
+                                            <Text style={styles.deviceName} numberOfLines={1} disableTranslation>
+                                                {user.deviceName || 'iPhone'}
                                             </Text>
                                         </View>
                                     </View>

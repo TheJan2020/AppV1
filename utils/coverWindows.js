@@ -126,6 +126,9 @@ export function uiOpenPercentToHaPosition(_coverOrId, uiOpenPercent) {
 
 /** True when the cover is meaningfully open — position-based when possible. */
 export function isCoverUiOpen(cover) {
+    const state = String(cover?.stateObj?.state || cover?.state || '').toLowerCase();
+    // A closed curtain can keep a leftover position. Trust the closed state.
+    if (state === 'closed') return false;
     return readCoverOpenPercent(cover) > 5;
 }
 

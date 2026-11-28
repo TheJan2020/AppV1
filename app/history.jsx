@@ -360,7 +360,7 @@ export default function HistoryPage() {
 
                 {activeTab === 'my' && user && (
                     <Text style={{ color: 'rgba(255,255,255,0.4)', fontSize: 11, marginHorizontal: 20, marginBottom: 10, textAlign: 'center' }}>
-                        Filtering activity for: <Text style={{ color: '#8947ca', fontWeight: 'bold' }}>{user.name || user.entity_id}</Text>
+                        Filtering activity for: <Text style={{ color: '#8947ca', fontWeight: 'bold' }} disableTranslation>{user.name || user.entity_id}</Text>
                     </Text>
                 )}
 

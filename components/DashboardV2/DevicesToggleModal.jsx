@@ -397,6 +397,10 @@ export default function DevicesToggleModal({
             const nextOn = !isDeviceOn(item, kind);
             const nextState = nextOn ? 'on' : 'off';
             applyLocal(item.entity_id, { state: nextState });
+            if (item.externalSwitchEntityId) {
+                const switchDomain = item.externalSwitchEntityId.split('.')[0];
+                onToggle(switchDomain, nextOn ? 'turn_on' : 'turn_off', { entity_id: item.externalSwitchEntityId });
+            }
             onToggle('light', nextOn ? 'turn_on' : 'turn_off', { entity_id: item.entity_id });
             return;
         }
@@ -880,6 +884,7 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         gap: 4,
         flexShrink: 0,
+        direction: 'ltr',
     },
     tempBtn: {
         width: 28,

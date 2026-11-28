@@ -1,7 +1,7 @@
-import * as Device from 'expo-device';
 import * as Application from 'expo-application';
 import { Platform } from 'react-native';
 import { authFetch } from '../utils/authFetch';
+import { currentDeviceLabel } from '../utils/deviceLabel';
 
 let heartbeatInterval = null;
 let currentAppState = 'foreground';
@@ -19,7 +19,7 @@ async function getDeviceInfo() {
     }
     cachedDevice = {
         deviceId,
-        deviceName: Device.modelName || 'Unknown Device',
+        deviceName: currentDeviceLabel(),
         platform: Platform.OS,
     };
     return cachedDevice;

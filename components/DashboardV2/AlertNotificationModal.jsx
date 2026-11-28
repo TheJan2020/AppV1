@@ -54,7 +54,7 @@ function formatTime(iso) {
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
-function AlertNotificationModal({ visible, title, body, category = 'default', level, timestamp, entityId, onIgnore, onDismiss, onViewAll }) {
+function AlertNotificationModal({ visible, title, body, category = 'default', kind, level, timestamp, entityId, onIgnore, onDismiss, onViewAll }) {
     const scaleAnim = useRef(new Animated.Value(0.85)).current;
     const opacityAnim = useRef(new Animated.Value(0)).current;
 
@@ -77,9 +77,14 @@ function AlertNotificationModal({ visible, title, body, category = 'default', le
         ]).start(() => onDismiss?.());
     };
 
-    const named = String(level || '').toLowerCase();
-    const accent = named === 'red' ? '#ff3b30' : named === 'yellow' ? '#ffcc00' : named === 'green' ? '#34c759' : accentColor(category);
-    const heading = named === 'red' ? 'Red alert' : named === 'yellow' ? 'Yellow alert' : named === 'green' ? 'Green alert' : 'Alert';
+    const namedKind = String(kind || '').toLowerCase();
+    const namedCategory = String(category || '').toLowerCase();
+    const isAlert = namedKind === 'alert'
+        || namedCategory === 'intrusion'
+        || namedCategory === 'security'
+        || namedCategory === 'alert';
+    const accent = isAlert ? '#ff3b30' : 'rgba(255,255,255,0.16)';
+    const heading = isAlert ? 'Alert' : 'Notification';
 
     return (
         <Modal
@@ -109,8 +114,8 @@ function AlertNotificationModal({ visible, title, body, category = 'default', le
 
                     {/* Fixed heading */}
                     <View style={styles.headingRow}>
-                        <View style={[styles.levelDot, { backgroundColor: accent }]} />
-                        <Text style={[styles.heading, { color: accent }]}>{heading}</Text>
+                        {isAlert && <View style={styles.levelDot} />}
+                        <Text style={styles.heading}>{heading}</Text>
                     </View>
 
                     {/* Event name — what specifically triggered */}
@@ -185,6 +190,7 @@ const styles = StyleSheet.create({
         width: 12,
         height: 12,
         borderRadius: 6,
+        backgroundColor: '#ff3b30',
     },
     heading: {
         fontSize: 13,

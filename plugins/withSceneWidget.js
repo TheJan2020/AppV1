@@ -15,7 +15,7 @@ function withSceneWidget(config) {
         const src = path.join(projectRoot, 'modules', 'expo-scene-widget');
         const widgetSrc = path.join(src, 'widget');
         const widgetDir = path.join(iosRoot, 'PrimewaveSceneWidget');
-        for (const name of ['PrimewaveSceneWidget.swift', 'RunSceneIntent.swift', 'LockSceneButton.swift', 'Info.plist']) {
+        for (const name of ['PrimewaveSceneWidget.swift', 'RunSceneIntent.swift', 'LockSceneButton.swift', 'Info.plist', 'PrimewaveMark.png', 'Control1Bundle.swift', 'Control2Bundle.swift', 'Control3Bundle.swift', 'Control4Bundle.swift']) {
             copyFile(path.join(widgetSrc, name), path.join(widgetDir, name));
         }
         copyFile(

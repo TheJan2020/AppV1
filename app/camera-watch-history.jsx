@@ -171,6 +171,7 @@ export default function CameraWatchHistoryPage() {
                                 <FilterChip
                                     key={name}
                                     label={name}
+                                    keepEnglish
                                     on={personFilter.toLowerCase() === name.toLowerCase()}
                                     onPress={() => setPersonFilter(name)}
                                 />
@@ -197,8 +198,8 @@ export default function CameraWatchHistoryPage() {
                                         {formatCameraName(item.camera) || item.camera || 'Camera'}
                                     </Text>
                                 ) : null}
-                                <Text style={styles.name} numberOfLines={1}>
-                                    {item.userName || 'Someone'} · {item.deviceName || item.platform || 'phone'}
+                                <Text style={styles.name} numberOfLines={1} disableTranslation>
+                                    {item.userName || 'Someone'} · {item.deviceName || item.platform || 'iPhone'}
                                 </Text>
                                 <Text style={styles.meta}>Started  {formatClock(item.startedAt)}</Text>
                                 <Text style={styles.meta}>
@@ -214,10 +215,10 @@ export default function CameraWatchHistoryPage() {
     );
 }
 
-function FilterChip({ label, on, onPress }) {
+function FilterChip({ label, on, onPress, keepEnglish = false }) {
     return (
         <TouchableOpacity style={[styles.chip, on && styles.chipOn]} onPress={onPress}>
-            <Text style={[styles.chipText, on && styles.chipTextOn]} numberOfLines={1}>{label}</Text>
+            <Text style={[styles.chipText, on && styles.chipTextOn]} numberOfLines={1} disableTranslation={keepEnglish}>{label}</Text>
         </TouchableOpacity>
     );
 }

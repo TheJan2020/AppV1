@@ -1,19 +1,19 @@
-import React, { memo, useEffect, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Modal, Pressable } from 'react-native';
+import React, { memo } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Cloud, CloudRain, Sun, CloudSnow, CloudLightning, Bell, Users, Phone } from 'lucide-react-native';
+import { Cloud, CloudRain, Sun, CloudSnow, CloudLightning, Bell, Users } from 'lucide-react-native';
 import { CF } from '../../utils/typography';
-import { getIntercomLineStatus, subscribeIntercomLineStatus } from '../../services/intercomLineStatus';
+// Intercom line status disabled for now.
+// import { getIntercomLineStatus, subscribeIntercomLineStatus } from '../../services/intercomLineStatus';
 
 function HeaderV2({ weather, cityName, userName, humidity, indoorTemp, onBellPress, unreadCount = 0, onUserPress, activeUsersCount = 0, onActiveUsersPress, loadHint = '' }) {
     const insets = useSafeAreaInsets();
-    const [line, setLine] = useState(getIntercomLineStatus);
-    const [lineOpen, setLineOpen] = useState(false);
-
-    useEffect(() => subscribeIntercomLineStatus(setLine), []);
-
-    const showLine = line.level !== 'off';
-    const lineColor = line.level === 'connected' ? '#22c55e' : line.level === 'error' ? '#ef4444' : '#eab308';
+    // Intercom line status disabled for now.
+    // const [line, setLine] = useState(getIntercomLineStatus);
+    // const [lineOpen, setLineOpen] = useState(false);
+    // useEffect(() => subscribeIntercomLineStatus(setLine), []);
+    // const showLine = line.level !== 'off';
+    // const lineColor = line.level === 'connected' ? '#22c55e' : line.level === 'error' ? '#ef4444' : '#eab308';
 
     const capitalizeWords = (str) => {
         if (!str) return str;
@@ -78,13 +78,14 @@ function HeaderV2({ weather, cityName, userName, humidity, indoorTemp, onBellPre
                 >
                     <Text style={styles.greeting}>{getGreeting()}</Text>
                     <View style={styles.nameSkew}>
-                        <Text style={styles.name} disableTranslation={!!userName}>{displayName}</Text>
+                        <Text style={styles.name} disableTranslation>{displayName}</Text>
                     </View>
                     {!!loadHint && (
                         <Text style={styles.loadHint} numberOfLines={1}>{loadHint}</Text>
                     )}
                 </TouchableOpacity>
                 <View style={styles.headerActions}>
+                    {/* Intercom phone status disabled for now.
                     {showLine && (
                         <TouchableOpacity
                             style={styles.headerIconBtn}
@@ -95,6 +96,7 @@ function HeaderV2({ weather, cityName, userName, humidity, indoorTemp, onBellPre
                             <Phone size={18} color={lineColor} />
                         </TouchableOpacity>
                     )}
+                    */}
                     <TouchableOpacity
                         style={styles.headerIconBtn}
                         onPress={onBellPress}
@@ -111,17 +113,25 @@ function HeaderV2({ weather, cityName, userName, humidity, indoorTemp, onBellPre
             <View style={styles.weatherRow}>
                 <View style={styles.weatherLeft}>
                     {getWeatherIcon(state)}
-                    <Text style={styles.weatherText}>{stateLabel}, {temp}°C</Text>
+                    <Text style={styles.weatherText}>
+                        {stateLabel}
+                        {', '}
+                        <Text style={styles.weatherText}>{`${temp}°C`}</Text>
+                    </Text>
 
                     <Text style={styles.dot}>·</Text>
                     <Text style={styles.weatherText}>
-                        Humidity {humidityVal !== null ? `${humidityVal}%` : '--'}
+                        {'Humidity '}
+                        <Text style={styles.weatherText}>{humidityVal !== null ? `${humidityVal}%` : '--'}</Text>
                     </Text>
 
                     {indoorVal !== null && (
                         <>
                             <Text style={styles.dot}>·</Text>
-                            <Text style={styles.weatherText}>Indoor {indoorVal}°C</Text>
+                            <Text style={styles.weatherText}>
+                                {'Indoor '}
+                                <Text style={styles.weatherText}>{`${indoorVal}°C`}</Text>
+                            </Text>
                         </>
                     )}
                 </View>
@@ -143,6 +153,7 @@ function HeaderV2({ weather, cityName, userName, humidity, indoorTemp, onBellPre
                     </TouchableOpacity>
                 )}
             </View>
+            {/* Intercom line popup disabled for now.
             <Modal
                 visible={showLine && lineOpen}
                 transparent
@@ -157,6 +168,7 @@ function HeaderV2({ weather, cityName, userName, humidity, indoorTemp, onBellPre
                     </Pressable>
                 </Pressable>
             </Modal>
+            */}
         </View>
     );
 }
@@ -193,6 +205,7 @@ const styles = StyleSheet.create({
         marginTop: -2,
         lineHeight: 42,
         includeFontPadding: false,
+        writingDirection: 'ltr',
     },
     loadHint: {
         marginTop: 2,

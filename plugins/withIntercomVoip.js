@@ -3,6 +3,8 @@ const { withInfoPlist, withAndroidManifest } = require('@expo/config-plugins');
 const BACKGROUND_MODES = ['audio', 'voip', 'remote-notification'];
 
 function withIntercomVoip(config) {
+    // Intercom disabled for now. Leave the native VoIP setup commented out.
+    return config;
     config = withInfoPlist(config, (mod) => {
         const current = mod.modResults.UIBackgroundModes;
         const modes = Array.isArray(current) ? [...current] : [];

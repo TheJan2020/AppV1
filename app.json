@@ -8,7 +8,7 @@
     "userInterfaceStyle": "light",
     "ios": {
       "bundleIdentifier": "ai.primewave.app",
-      "buildNumber": "128",
+      "buildNumber": "143",
       "appleTeamId": "UMR9T8B9WZ",
       "supportsTablet": true,
       "entitlements": {

@@ -48,6 +48,9 @@ yarn-error.*
 *.aab
 *.ipa
 
+# Local Xcode archive, export payload, and build logs
+/build/
+
 # Generated Android build output inside local modules
 **/android/build/
 **/android/.gradle/

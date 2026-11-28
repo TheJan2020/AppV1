@@ -505,13 +505,15 @@ function ExpandedLightCard({
                 onLayout={e => { cardW.current = e.nativeEvent.layout.width; }}
                 {...cardPan.panHandlers}
             >
-                {/* Brightness fill */}
+                {/* Brightness fill grows from the physical left, same as English. */}
                 {isOn && hasBrightness && displayPct > 0 && (
-                    <View style={[styles.cardFill, {
-                        width: `${displayPct}%`,
-                        backgroundColor: fillColor,
-                        opacity: isDraggingCard ? 0.55 : 0.32,
-                    }]} />
+                    <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.ltrFill]}>
+                        <View style={[styles.cardFill, {
+                            width: `${displayPct}%`,
+                            backgroundColor: fillColor,
+                            opacity: isDraggingCard ? 0.55 : 0.32,
+                        }]} />
+                    </View>
                 )}
 
                 {/* Live % badge while swiping */}
@@ -533,7 +535,10 @@ function ExpandedLightCard({
                     <View style={styles.cardText}>
                         <Text style={styles.cardName} numberOfLines={1}>{light.displayName}</Text>
                         <Text style={[styles.cardLabel, isOn && styles.cardLabelOn]}>
-                            {!isOn ? 'OFF' : hasBrightness && displayPct > 0 ? `ON ${displayPct}%` : 'ON'}
+                            {!isOn ? 'OFF' : 'ON'}
+                            {isOn && hasBrightness && displayPct > 0 ? (
+                                <Text style={[styles.cardLabel, styles.cardLabelOn]}>{` ${displayPct}%`}</Text>
+                            ) : null}
                         </Text>
                     </View>
                 </View>
@@ -1538,6 +1543,7 @@ const styles = StyleSheet.create({
         justifyContent: 'center', position: 'relative',
     },
     cardInnerOff: { backgroundColor: '#0D0D1C' },
+    ltrFill:      { direction: 'ltr' },
     cardFill:     { position: 'absolute', left: 0, top: 0, bottom: 0 },
     cardTouch: {
         flexDirection: 'row', alignItems: 'center',

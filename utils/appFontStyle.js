@@ -34,8 +34,8 @@ function faceForWeight(weight) {
  * fontWeight so Android does not look for a non-existent weighted file.
  * Leaves explicit non-Clash families (e.g. monospace) untouched.
  */
-export function resolveAppFontStyle(style) {
-    const arabic = getLanguage() === 'ar';
+export function resolveAppFontStyle(style, keepEnglish = false) {
+    const arabic = getLanguage() === 'ar' && !keepEnglish;
     if (style == null || style === false) {
         return { fontFamily: arabic ? 'Cairo-Regular' : CF.regular };
     }

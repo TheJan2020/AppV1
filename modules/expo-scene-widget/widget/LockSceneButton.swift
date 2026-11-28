@@ -120,9 +120,13 @@ struct LockGlyph: View {
     var size: CGFloat = 16
     /// Nil unless this is a light whose on/off state was read.
     var lit: Bool? = nil
+    /// Flat color for the Home Screen tiles. Lock Screen leaves this nil.
+    var tint: Color? = nil
 
     var body: some View {
-        if let lit, scene.entity_id.hasPrefix("light.") {
+        if let tint {
+            paint(colored(UIColor(tint)))
+        } else if let lit, scene.entity_id.hasPrefix("light.") {
             paint(tintedImage(lit))
         } else if fileImage != nil, let image = fileImage {
             Image(uiImage: image)
@@ -146,11 +150,16 @@ struct LockGlyph: View {
 
     private func tintedImage(_ on: Bool) -> UIImage {
         let color = on ? UIColor.systemYellow : UIColor.white
+        let symbol = resolvedLockSymbol(scene)
+        let name = (!on && symbol == "lightbulb.fill") ? "lightbulb" : symbol
+        return colored(color, symbol: name)
+    }
+
+    private func colored(_ color: UIColor, symbol: String? = nil) -> UIImage {
         if let image = fileImage {
             return image.withTintColor(color, renderingMode: .alwaysOriginal)
         }
-        let symbol = resolvedLockSymbol(scene)
-        let name = (!on && symbol == "lightbulb.fill") ? "lightbulb" : symbol
+        let name = symbol ?? resolvedLockSymbol(scene)
         let config = UIImage.SymbolConfiguration(pointSize: size, weight: .semibold)
         let base = UIImage(systemName: name, withConfiguration: config) ?? UIImage()
         return base.withTintColor(color, renderingMode: .alwaysOriginal)
@@ -238,17 +247,12 @@ struct LockControlFace: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 2)
         } else {
-            VStack(spacing: 1) {
-                LockGlyph(scene: scene, size: showNames ? 16 : 22, lit: light)
-                if showNames {
-                    Text(scene.name)
-                        .font(.system(size: 8, weight: .bold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                        .widgetAccentable(light == nil)
-                }
+            GeometryReader { geo in
+                let side = max(min(geo.size.width, geo.size.height), 1)
+                LockGlyph(scene: scene, size: side * 0.62, lit: light)
+                    .frame(width: geo.size.width, height: geo.size.height)
             }
         }
     }

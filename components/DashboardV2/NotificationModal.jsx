@@ -1,29 +1,39 @@
-import React, { memo, useCallback, useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
-    View, Text, StyleSheet, Modal, TouchableOpacity,
+    View, Text, TextInput, StyleSheet, Modal, TouchableOpacity,
     ScrollView, Pressable,
 } from 'react-native';
-import { X, Bell } from 'lucide-react-native';
+import { X, Bell, Search, ChevronLeft, ChevronRight } from 'lucide-react-native';
 import { Heading } from '../../utils/typography';
 
-const LEVEL_COLOR = {
-    red: '#ff3b30',
-    yellow: '#ffcc00',
-    green: '#34c759',
+const PAGE_SIZE = 8;
+
+const TYPE_LABEL = {
+    intrusion: 'Security',
+    security: 'Security',
+    alert: 'Security',
+    door: 'Doors',
+    lock: 'Locks',
+    garage: 'Garage',
+    shutter: 'Shutters',
+    light: 'Lights',
+    switch: 'Switches',
+    activity: 'Devices',
+    scene: 'Scenes',
+    climate: 'Climate',
+    energy: 'Power',
+    camera: 'Cameras',
+    offline: 'Connection',
+    default: 'Other',
 };
 
-function getLevel(notification) {
-    const level = String(notification.level || '').toLowerCase();
-    if (level === 'red' || level === 'yellow' || level === 'green') return level;
-    const cat = String(notification.category || '').toLowerCase();
-    if (cat === 'security' || cat === 'intrusion') return 'red';
-    if (cat === 'garage' || cat === 'activity' || cat === 'energy') return 'green';
-    return 'yellow';
+function typeLabel(category) {
+    const key = String(category || 'default').toLowerCase();
+    return TYPE_LABEL[key] || 'Other';
 }
 
 function formatTime(ts) {
     if (!ts) return '';
-    // Accept both ISO string and numeric timestamp
     const ms  = typeof ts === 'number' ? ts : new Date(ts).getTime();
     const now = Date.now();
     const diff = Math.floor((now - ms) / 1000);
@@ -33,7 +43,6 @@ function formatTime(ts) {
         const h = Math.floor(diff / 3600);
         return `${h} hr ago`;
     }
-    // Older — show date + time
     const d = new Date(ms);
     const hh = d.getHours();
     const mm = d.getMinutes().toString().padStart(2, '0');
@@ -80,35 +89,70 @@ export function QuietChoices({ entityId, onIgnore, compact = false }) {
     );
 }
 
-function NotificationItem({ item, onIgnore }) {
-    const level = getLevel(item);
-    const color = LEVEL_COLOR[level];
+function isAlertItem(item) {
+    const kind = String(item.kind || '').toLowerCase();
+    if (kind === 'alert') return true;
+    if (kind === 'notification') return false;
+    const category = String(item.category || '').toLowerCase();
+    return category === 'intrusion' || category === 'security' || category === 'alert';
+}
 
+function NotificationItem({ item, onIgnore, showDot }) {
     return (
         <View style={styles.item}>
-            <View style={[styles.levelDot, { backgroundColor: color }]} />
-
+            {showDot ? <View style={styles.levelDot} /> : <View style={styles.levelSpacer} />}
             <View style={styles.itemText}>
-                <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
-                <Text style={styles.itemBody} numberOfLines={2}>{item.body}</Text>
-                <Text style={styles.itemTime}>{formatTime(item.timestamp)}</Text>
+                <View style={styles.itemTop}>
+                    <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
+                    <Text style={styles.itemTime}>{formatTime(item.timestamp)}</Text>
+                </View>
+                {!!item.body && <Text style={styles.itemBody} numberOfLines={2}>{item.body}</Text>}
+                <Text style={styles.itemType}>{typeLabel(item.category)}</Text>
                 <QuietChoices entityId={item.entity_id} onIgnore={onIgnore} />
             </View>
-
             {item.unread && <View style={styles.unreadDot} />}
         </View>
     );
 }
 
 function NotificationModal({ visible, notifications = [], onClose, onClearAll, onOpen, onIgnore }) {
+    const [tab, setTab] = useState('alerts');
+    const [query, setQuery] = useState('');
+    const [page, setPage] = useState(0);
+
+    const alerts = useMemo(() => notifications.filter(isAlertItem), [notifications]);
+    const notices = useMemo(() => notifications.filter((item) => !isAlertItem(item)), [notifications]);
+    const shown = tab === 'alerts' ? alerts : notices;
+
+    const filtered = useMemo(() => {
+        const q = query.trim().toLowerCase();
+        if (!q) return shown;
+        return shown.filter((item) => `${item.title} ${item.body} ${item.entity_id || ''}`.toLowerCase().includes(q));
+    }, [shown, query]);
+
+    const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    const safePage = Math.min(page, pageCount - 1);
+    const start = safePage * PAGE_SIZE;
+    const pageItems = filtered.slice(start, start + PAGE_SIZE);
+
+    useEffect(() => { setPage(0); }, [tab, query]);
+
     const handleClearAll = useCallback(() => {
         if (onClearAll) onClearAll();
     }, [onClearAll]);
 
-    // Refresh from server whenever the modal opens
     useEffect(() => {
         if (visible && onOpen) onOpen();
     }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    function pickTab(next) {
+        setTab(next);
+        setPage(0);
+    }
+
+    const rangeLabel = filtered.length === 0
+        ? '0'
+        : `${start + 1}–${Math.min(start + PAGE_SIZE, filtered.length)} of ${filtered.length}`;
 
     return (
         <Modal
@@ -118,15 +162,15 @@ function NotificationModal({ visible, notifications = [], onClose, onClearAll, o
             statusBarTranslucent
             onRequestClose={onClose}
         >
-            {/* Dim backdrop — tap to close */}
             <Pressable style={styles.backdrop} onPress={onClose} />
 
-            {/* Floating card — drops from top of screen below status bar */}
             <View style={styles.panelWrapper} pointerEvents="box-none">
                 <View style={styles.panel}>
-                    {/* Header row */}
                     <View style={styles.header}>
-                        <Text style={styles.headerTitle}>Notifications</Text>
+                        <View style={styles.headerTitleRow}>
+                            {tab === 'alerts' && <View style={styles.headerDot} />}
+                            <Text style={styles.headerTitle}>{tab === 'alerts' ? 'Alerts' : 'Notifications'}</Text>
+                        </View>
                         <View style={styles.headerRight}>
                             {notifications.length > 0 && (
                                 <TouchableOpacity onPress={handleClearAll} activeOpacity={0.7}>
@@ -139,25 +183,90 @@ function NotificationModal({ visible, notifications = [], onClose, onClearAll, o
                         </View>
                     </View>
 
-                    {/* List */}
-                    {notifications.length === 0 ? (
+                    <View style={styles.tabs}>
+                        <TouchableOpacity
+                            style={[styles.tab, tab === 'alerts' && styles.tabOn]}
+                            onPress={() => pickTab('alerts')}
+                            activeOpacity={0.7}
+                        >
+                            <View style={styles.tabInner}>
+                                <View style={styles.tabDot} />
+                                <Text style={[styles.tabText, tab === 'alerts' && styles.tabTextOn]}>Alerts</Text>
+                                <Text style={[styles.tabCount, tab === 'alerts' && styles.tabCountOn]}>{alerts.length}</Text>
+                            </View>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                            style={[styles.tab, tab === 'notifications' && styles.tabOn]}
+                            onPress={() => pickTab('notifications')}
+                            activeOpacity={0.7}
+                        >
+                            <View style={styles.tabInner}>
+                                <Text style={[styles.tabText, tab === 'notifications' && styles.tabTextOn]}>Notifications</Text>
+                                <Text style={[styles.tabCount, tab === 'notifications' && styles.tabCountOn]}>{notices.length}</Text>
+                            </View>
+                        </TouchableOpacity>
+                    </View>
+
+                    <View style={styles.searchWrap}>
+                        <Search size={15} color="rgba(237,237,245,0.4)" />
+                        <TextInput
+                            value={query}
+                            onChangeText={setQuery}
+                            placeholder="Search"
+                            placeholderTextColor="rgba(237,237,245,0.35)"
+                            style={styles.search}
+                            autoCorrect={false}
+                            autoCapitalize="none"
+                            clearButtonMode="while-editing"
+                        />
+                    </View>
+
+                    {pageItems.length === 0 ? (
                         <View style={styles.empty}>
                             <Bell size={32} color="rgba(237,237,245,0.2)" />
-                            <Text style={styles.emptyText}>No notifications</Text>
+                            <Text style={styles.emptyText}>
+                                {shown.length === 0
+                                    ? (tab === 'alerts' ? 'No alerts' : 'No notifications')
+                                    : 'Nothing matches'}
+                            </Text>
                         </View>
                     ) : (
                         <ScrollView
+                            style={styles.listScroll}
                             showsVerticalScrollIndicator={false}
                             contentContainerStyle={styles.list}
+                            keyboardShouldPersistTaps="handled"
                         >
-                            {notifications.map((n, idx) => (
-                                <React.Fragment key={n.id || idx}>
-                                    <NotificationItem item={n} onIgnore={onIgnore} />
-                                    {idx < notifications.length - 1 && <View style={styles.separator} />}
+                            {pageItems.map((n, idx) => (
+                                <React.Fragment key={n.id || `${start}-${idx}`}>
+                                    <NotificationItem item={n} onIgnore={onIgnore} showDot={tab === 'alerts'} />
+                                    {idx < pageItems.length - 1 && <View style={styles.separator} />}
                                 </React.Fragment>
                             ))}
                         </ScrollView>
                     )}
+
+                    <View style={styles.pager}>
+                        <TouchableOpacity
+                            style={[styles.pageBtn, safePage === 0 && styles.pageBtnOff]}
+                            disabled={safePage === 0}
+                            onPress={() => setPage((current) => Math.max(0, current - 1))}
+                            activeOpacity={0.7}
+                        >
+                            <ChevronLeft size={16} color={safePage === 0 ? 'rgba(237,237,245,0.25)' : '#ededf5'} />
+                            <Text style={[styles.pageBtnText, safePage === 0 && styles.pageBtnTextOff]}>Previous</Text>
+                        </TouchableOpacity>
+                        <Text style={styles.pageLabel}>{rangeLabel}</Text>
+                        <TouchableOpacity
+                            style={[styles.pageBtn, safePage >= pageCount - 1 && styles.pageBtnOff]}
+                            disabled={safePage >= pageCount - 1}
+                            onPress={() => setPage((current) => Math.min(pageCount - 1, current + 1))}
+                            activeOpacity={0.7}
+                        >
+                            <Text style={[styles.pageBtnText, safePage >= pageCount - 1 && styles.pageBtnTextOff]}>Next</Text>
+                            <ChevronRight size={16} color={safePage >= pageCount - 1 ? 'rgba(237,237,245,0.25)' : '#ededf5'} />
+                        </TouchableOpacity>
+                    </View>
                 </View>
             </View>
         </Modal>
@@ -165,21 +274,20 @@ function NotificationModal({ visible, notifications = [], onClose, onClearAll, o
 }
 
 const styles = StyleSheet.create({
-    // ── Backdrop ──
     backdrop: {
         ...StyleSheet.absoluteFillObject,
         backgroundColor: 'rgba(0,0,0,0.45)',
     },
-    // ── Panel ──
     panelWrapper: {
         position: 'absolute',
-        top: 54,          // just below the status bar — same as designer
+        top: 54,
         left: 0,
         right: 0,
-        maxHeight: '78%',
+        bottom: 24,
         paddingHorizontal: 14,
     },
     panel: {
+        flex: 1,
         borderRadius: 22,
         backgroundColor: '#12121e',
         borderWidth: 1,
@@ -191,19 +299,71 @@ const styles = StyleSheet.create({
         elevation: 20,
         overflow: 'hidden',
     },
-    // ── Header ──
     header: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
         paddingHorizontal: 20,
-        paddingTop: 20,
-        paddingBottom: 14,
+        paddingTop: 18,
+        paddingBottom: 12,
+    },
+    headerTitleRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+    },
+    headerDot: {
+        width: 10,
+        height: 10,
+        borderRadius: 5,
+        backgroundColor: '#ff3b30',
     },
     headerTitle: {
         ...Heading.md17,
         color: '#ededf5',
         letterSpacing: -0.2,
+    },
+    tabs: {
+        flexDirection: 'row',
+        gap: 8,
+        paddingHorizontal: 16,
+        paddingBottom: 10,
+    },
+    tab: {
+        borderRadius: 999,
+        paddingHorizontal: 12,
+        paddingVertical: 7,
+        backgroundColor: 'rgba(255,255,255,0.06)',
+    },
+    tabOn: {
+        backgroundColor: '#ededf5',
+    },
+    tabInner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    tabDot: {
+        width: 7,
+        height: 7,
+        borderRadius: 4,
+        backgroundColor: '#ff3b30',
+    },
+    tabText: {
+        fontSize: 13,
+        color: 'rgba(237,237,245,0.7)',
+        fontWeight: '600',
+    },
+    tabTextOn: {
+        color: '#12121e',
+    },
+    tabCount: {
+        fontSize: 12,
+        color: 'rgba(237,237,245,0.4)',
+        fontWeight: '600',
+    },
+    tabCountOn: {
+        color: 'rgba(18,18,30,0.45)',
     },
     headerRight: {
         flexDirection: 'row',
@@ -223,37 +383,62 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
     },
-    // ── List ──
+    searchWrap: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginHorizontal: 16,
+        marginBottom: 10,
+        paddingHorizontal: 12,
+        height: 40,
+        borderRadius: 12,
+        backgroundColor: 'rgba(255,255,255,0.06)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.08)',
+    },
+    search: {
+        flex: 1,
+        color: '#ededf5',
+        fontSize: 14,
+        paddingVertical: 0,
+    },
+    listScroll: {
+        flex: 1,
+    },
     list: {
         paddingHorizontal: 16,
-        paddingBottom: 18,
+        paddingBottom: 8,
     },
     item: {
         flexDirection: 'row',
         alignItems: 'flex-start',
-        paddingVertical: 13,
-        gap: 13,
+        paddingVertical: 12,
+        gap: 10,
     },
     levelDot: {
-        width: 14,
-        height: 14,
-        borderRadius: 7,
-        marginTop: 3,
+        width: 10,
+        height: 10,
+        borderRadius: 5,
+        marginTop: 4,
         flexShrink: 0,
+        backgroundColor: '#ff3b30',
     },
-    iconOrb: {
-        width: 42,
-        height: 42,
-        borderRadius: 13,
-        alignItems: 'center',
-        justifyContent: 'center',
+    levelSpacer: {
+        width: 10,
+        marginTop: 4,
         flexShrink: 0,
     },
     itemText: {
         flex: 1,
         gap: 3,
     },
+    itemTop: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+    },
     itemTitle: {
+        flex: 1,
         fontSize: 14,
         fontWeight: '600',
         color: '#ededf5',
@@ -264,16 +449,19 @@ const styles = StyleSheet.create({
         color: 'rgba(237,237,245,0.5)',
         lineHeight: 17,
     },
+    itemType: {
+        fontSize: 11,
+        color: 'rgba(237,237,245,0.35)',
+    },
     itemTime: {
         fontSize: 11,
         color: 'rgba(237,237,245,0.28)',
-        marginTop: 1,
     },
     quietRow: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
-        marginTop: 8,
+        marginTop: 6,
     },
     quietRowCompact: {
         justifyContent: 'center',
@@ -311,10 +499,10 @@ const styles = StyleSheet.create({
     separator: {
         height: StyleSheet.hairlineWidth,
         backgroundColor: 'rgba(255,255,255,0.07)',
-        marginLeft: 27,   // aligns with text, skips the level dot
+        marginLeft: 20,
     },
-    // ── Empty ──
     empty: {
+        flex: 1,
         alignItems: 'center',
         justifyContent: 'center',
         paddingVertical: 44,
@@ -323,6 +511,37 @@ const styles = StyleSheet.create({
     emptyText: {
         fontSize: 13,
         color: 'rgba(237,237,245,0.3)',
+    },
+    pager: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: 'rgba(255,255,255,0.08)',
+    },
+    pageBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 2,
+        paddingHorizontal: 8,
+        paddingVertical: 6,
+    },
+    pageBtnOff: {
+        opacity: 1,
+    },
+    pageBtnText: {
+        fontSize: 13,
+        fontWeight: '600',
+        color: '#ededf5',
+    },
+    pageBtnTextOff: {
+        color: 'rgba(237,237,245,0.25)',
+    },
+    pageLabel: {
+        fontSize: 12,
+        color: 'rgba(237,237,245,0.45)',
     },
 });
 

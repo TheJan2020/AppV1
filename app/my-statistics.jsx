@@ -804,7 +804,7 @@ export default function StatisticsPage() {
                                     <Smartphone color="#8947ca" size={24} />
                                     <Text style={styles.cardTitle}>Tracking Status</Text>
                                 </View>
-                                <Text style={{ color: '#ccc', fontSize: 14 }}>Tracking <Text style={{ color: 'white', fontWeight: 'bold' }}>{stats.tracked_devices_count}</Text> devices for {user.name}.</Text>
+                                <Text style={{ color: '#ccc', fontSize: 14 }}>Tracking <Text style={{ color: 'white', fontWeight: 'bold' }}>{stats.tracked_devices_count}</Text> devices for <Text disableTranslation>{user.name}</Text>.</Text>
                             </View>
 
                             {/* Charts Only show in 'My Stats' or 'All'? User said separate tabs. */}

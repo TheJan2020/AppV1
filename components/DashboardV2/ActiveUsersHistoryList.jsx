@@ -49,12 +49,12 @@ export function SessionHistoryRow({ session }) {
                 <Text style={styles.avatarText}>{initial}</Text>
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.name} numberOfLines={1}>
+                <Text style={styles.name} numberOfLines={1} disableTranslation>
                     {session.userName || 'Unknown user'}
                 </Text>
                 <View style={styles.metaLine}>
                     <PlatformGlyph platform={session.platform} size={12} framed={false} />
-                    <Text style={styles.meta} numberOfLines={1}>
+                    <Text style={styles.meta} numberOfLines={1} disableTranslation>
                         {device}
                     </Text>
                 </View>

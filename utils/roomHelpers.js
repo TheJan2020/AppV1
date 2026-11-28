@@ -9,6 +9,7 @@
 import { inferCoverLayer, findCoverMapping, isMasterCover } from './coverWindows';
 import { findLinkedRemote } from './tvRemote';
 import { attachAcPowerSwitches } from './acPowerSwitch';
+import { createLightSwitchIndex, isLightExternalSwitchEntity, presentLightWithSwitch } from './lightExternalSwitch';
 import { sortByNaturalName } from './naturalSort';
 import { haEntityDisplayName } from './haEntityName';
 
@@ -196,6 +197,22 @@ export const getRoomEntities = (
     const safeMediaMappings = Array.isArray(mediaMappings) ? mediaMappings : [];
     const safeClimateMappings = Array.isArray(climateMappings) ? climateMappings : [];
     const shownById = visibilityMap(safeSensorMappings, visibilityRows);
+    const stateById = new Map();
+    for (const entity of safeAllEntities) {
+        if (entity?.entity_id && !stateById.has(entity.entity_id)) stateById.set(entity.entity_id, entity);
+    }
+    const sensorMappingById = new Map();
+    for (const mapping of safeSensorMappings) {
+        if (mapping?.entity_id) sensorMappingById.set(mapping.entity_id, mapping);
+    }
+    const mediaMappingById = new Map();
+    for (const mapping of safeMediaMappings) {
+        if (mapping?.entity_id) mediaMappingById.set(mapping.entity_id, mapping);
+    }
+    const climateMappingById = new Map();
+    for (const mapping of safeClimateMappings) {
+        if (mapping?.entity_id) climateMappingById.set(mapping.entity_id, mapping);
+    }
 
     const deviceAreaById = buildDeviceAreaMap(safeRegistryDevices);
     const deviceById = new Map(safeRegistryDevices.map((device) => [device.id, device]));
@@ -218,8 +235,8 @@ export const getRoomEntities = (
             if (re.hidden_by) return false;
             if (re.entity_category === 'config') return false;
             if (re.entity_category === 'diagnostic') {
-                const stateObj = safeAllEntities.find(e => e.entity_id === re.entity_id);
-                const mapping = safeSensorMappings.find(m => m.entity_id === re.entity_id);
+                const stateObj = stateById.get(re.entity_id);
+                const mapping = sensorMappingById.get(re.entity_id);
                 if (!isRoomClimateSensor(re, stateObj, mapping?.sensorType || null)) return false;
             }
         }
@@ -228,7 +245,17 @@ export const getRoomEntities = (
     });
 
 
-    const lightEntries = potentialEntities.filter(re => re.entity_id.startsWith('light.'));
+    const lightSwitchIndex = createLightSwitchIndex(stateById.values());
+    for (const re of safeRegistryEntities) {
+        const id = re?.entity_id;
+        if (!id || lightSwitchIndex.ids.has(id)) continue;
+        if (id.startsWith('light.') || id.startsWith('switch.')) lightSwitchIndex.ids.add(id);
+    }
+
+    const lightEntries = potentialEntities.filter(re => (
+        re.entity_id.startsWith('light.')
+        && !isLightExternalSwitchEntity(re.entity_id, lightSwitchIndex)
+    ));
     const lockEntries = potentialEntities.filter(re => re.entity_id.startsWith('lock.'));
     const fanEntries = potentialEntities.filter(re => re.entity_id.startsWith('fan.'));
     const climateEntries = potentialEntities.filter(re => re.entity_id.startsWith('climate.'));
@@ -239,11 +266,11 @@ export const getRoomEntities = (
      */
     const excludedMediaTypes = new Set(['speaker', 'music']);
     const isTvMediaPlayer = re => {
-        const map = safeMediaMappings.find(m => m.entity_id === re.entity_id);
+        const map = mediaMappingById.get(re.entity_id);
         const t = (map?.mediaType?.type || '').toLowerCase();
         if (excludedMediaTypes.has(t)) return false;
 
-        const stateObj = safeAllEntities.find(e => e.entity_id === re.entity_id);
+        const stateObj = stateById.get(re.entity_id);
         if (isMusicAssistantMediaPlayer(re, stateObj, musicAssistantConfigEntryIds)) return false;
 
         const dc = stateObj?.attributes?.device_class;
@@ -258,9 +285,9 @@ export const getRoomEntities = (
     /** Room music / speakers: admin mapping, HA `device_class: speaker`, or Music Assistant players */
     const isMusicMediaPlayer = re => {
         if (!re.entity_id.startsWith('media_player.')) return false;
-        const stateObj = safeAllEntities.find(e => e.entity_id === re.entity_id);
+        const stateObj = stateById.get(re.entity_id);
         if (isMusicAssistantMediaPlayer(re, stateObj, musicAssistantConfigEntryIds)) return true;
-        const map = safeMediaMappings.find(m => m.entity_id === re.entity_id);
+        const map = mediaMappingById.get(re.entity_id);
         const t = (map?.mediaType?.type || '').toLowerCase();
         if (t === 'speaker' || t === 'music') return true;
         const dc = stateObj?.attributes?.device_class;
@@ -278,8 +305,8 @@ export const getRoomEntities = (
     const sensorEntries = potentialEntities.filter(re => re.entity_id.startsWith('sensor.'));
 
     const mapEntity = (reg) => {
-        const stateObj = safeAllEntities.find(e => e.entity_id === reg.entity_id);
-        const mapping = safeSensorMappings.find(m => m.entity_id === reg.entity_id);
+        const stateObj = stateById.get(reg.entity_id);
+        const mapping = sensorMappingById.get(reg.entity_id);
         const coverMapping = findCoverMapping(reg.entity_id, safeCoverMappings);
         return {
             ...reg,
@@ -308,12 +335,14 @@ export const getRoomEntities = (
     const mappedSensors = sensorEntries.map(mapEntity);
     const mappedBinaries = binaryEntries.map(mapEntity);
     const mappedLocks = lockEntries.map(mapEntity);
-    const mappedSwitches = switchEntries.map(mapEntity);
+    const mappedSwitches = switchEntries
+        .filter((re) => !isLightExternalSwitchEntity(re.entity_id, lightSwitchIndex))
+        .map(mapEntity);
     const mappedClimates = climateEntries.map(mapEntity).map(climate => {
-        const cm = safeClimateMappings.find(m => m.entity_id === climate.entity_id);
+        const cm = climateMappingById.get(climate.entity_id);
         const damperEntityId = cm?.damperEntityId || null;
         const damperStateObj = damperEntityId
-            ? (safeAllEntities.find(e => e.entity_id === damperEntityId) || null)
+            ? (stateById.get(damperEntityId) || null)
             : null;
         return { ...climate, damperEntityId, damperStateObj };
     });
@@ -341,7 +370,10 @@ export const getRoomEntities = (
     ];
 
     return {
-        lights: [...sortByNaturalName(lightEntries.map(mapEntity)), ...mappedLocks],
+        lights: [
+            ...sortByNaturalName(lightEntries.map((re) => presentLightWithSwitch(mapEntity(re), lightSwitchIndex))),
+            ...mappedLocks,
+        ],
         fans: fanEntries.map(mapEntity),
         climates: climatesWithPower,
         covers: (() => {

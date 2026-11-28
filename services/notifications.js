@@ -3,7 +3,15 @@ import * as Device from 'expo-device';
 import { AppState, Platform } from 'react-native';
 import { getAdminUrl, getHaToken } from '../utils/storage';
 import * as SecureStore from 'expo-secure-store';
-import IntercomCall from '../modules/expo-intercom-call';
+// Intercom disabled for now. Do not load the native VoIP module.
+// import IntercomCall from '../modules/expo-intercom-call';
+const IntercomCall = {
+    isAvailable: () => false,
+    getVoipToken: () => '',
+    addListener: () => ({ remove() {} }),
+    reportIncoming: () => {},
+    endCall: () => {},
+};
 
 const isExpoGo = Constants.appOwnership === 'expo'
     || Constants.executionEnvironment === 'storeClient';
@@ -95,6 +103,8 @@ function maybeReportAndroidIncoming(data) {
 }
 
 export function startNativeIncomingCalls() {
+    // Intercom / VoIP incoming calls disabled for now.
+    return;
     if (nativeStarted) return;
     nativeStarted = true;
     IntercomCall.addListener('onVoipToken', ({ token } = {}) => {

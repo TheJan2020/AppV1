@@ -10,8 +10,9 @@ import { connectionConfigFromProfile } from '../services/connectionEndpoints';
 import { Colors } from '../constants/Colors';
 
 const MIN_SPLASH_MS = 2000;
-const INTERCOM_SPLASH_MS = 400;
-let openedFromIntercom = false;
+// Intercom disabled for now.
+// const INTERCOM_SPLASH_MS = 400;
+// let openedFromIntercom = false;
 
 async function readSplashSession() {
     const [isLoggedIn, activeProfileId, profiles, userJson, mirror] = await Promise.all([
@@ -53,24 +54,25 @@ export default function Splash() {
         let timer;
         let cancelled = false;
         (async () => {
-            let ms = MIN_SPLASH_MS;
-            try {
-                const Constants = require('expo-constants').default;
-                const isExpoGo = Constants.appOwnership === 'expo'
-                    || Constants.executionEnvironment === 'storeClient';
-                if (!isExpoGo) {
-                    const Notifications = require('expo-notifications');
-                    const last = await Notifications.getLastNotificationResponseAsync();
-                    let nativePending = false;
-                    try {
-                        nativePending = !!require('../modules/expo-intercom-call').default.hasPending();
-                    } catch { /* Expo Go / old binary */ }
-                    if (nativePending || last?.notification?.request?.content?.data?.type === 'intercom') {
-                        openedFromIntercom = true;
-                        ms = INTERCOM_SPLASH_MS;
-                    }
-                }
-            } catch { /* Expo Go / no push */ }
+            const ms = MIN_SPLASH_MS;
+            // Intercom disabled for now — do not shorten the splash for a door call.
+            // try {
+            //     const Constants = require('expo-constants').default;
+            //     const isExpoGo = Constants.appOwnership === 'expo'
+            //         || Constants.executionEnvironment === 'storeClient';
+            //     if (!isExpoGo) {
+            //         const Notifications = require('expo-notifications');
+            //         const last = await Notifications.getLastNotificationResponseAsync();
+            //         let nativePending = false;
+            //         try {
+            //             nativePending = !!require('../modules/expo-intercom-call').default.hasPending();
+            //         } catch { /* Expo Go / old binary */ }
+            //         if (nativePending || last?.notification?.request?.content?.data?.type === 'intercom') {
+            //             openedFromIntercom = true;
+            //             ms = INTERCOM_SPLASH_MS;
+            //         }
+            //     }
+            // } catch { /* Expo Go / no push */ }
             if (!cancelled) timer = setTimeout(() => setMinTimeElapsed(true), ms);
         })();
         return () => {
@@ -110,7 +112,7 @@ export default function Splash() {
                         await sleep(400);
                         continue;
                     }
-                    if (activeAt && now - activeAt < (openedFromIntercom ? 250 : 2000)) {
+                    if (activeAt && now - activeAt < 2000) {
                         await sleep(300);
                         continue;
                     }
@@ -135,16 +137,15 @@ export default function Splash() {
                     name: user.name || '',
                     profileId,
                 }).catch(() => {});
-                const pendingCall = (() => {
-                    try {
-                        return !!require('../modules/expo-intercom-call').default.hasPending();
-                    } catch {
-                        return false;
-                    }
-                })();
-                if (!pendingCall) {
-                    await preloadDashboardSnapshot(profileId, { haUrl: cfg.url });
-                }
+                // Intercom disabled for now — always preload the home snapshot.
+                // const pendingCall = (() => {
+                //     try {
+                //         return !!require('../modules/expo-intercom-call').default.hasPending();
+                //     } catch {
+                //         return false;
+                //     }
+                // })();
+                await preloadDashboardSnapshot(profileId, { haUrl: cfg.url });
                 if (cancelled) return;
                 navigationTarget.current = {
                     pathname: '/dashboard-v2',
