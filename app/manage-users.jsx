@@ -44,6 +44,7 @@ export default function ManageUsersPage() {
     // `roleAssignments` = which role each user currently has.
     const [roles, setRoles] = useState([]);
     const [roleAssignments, setRoleAssignments] = useState([]);
+    const [legacyUnassignedMigrated, setLegacyUnassignedMigrated] = useState(false);
     const [roleModal, setRoleModal] = useState(null); // { user_id, name, username }
     const [assigningRole, setAssigningRole] = useState(false);
     const [roleError, setRoleError] = useState('');
@@ -96,6 +97,7 @@ export default function ManageUsersPage() {
             if (res.ok && Array.isArray(data.roles)) {
                 setRoles(data.roles);
                 setRoleAssignments(Array.isArray(data.users) ? data.users : []);
+                setLegacyUnassignedMigrated(data.legacyUnassignedMigrated === true);
             }
         } catch {
             // silently ignore — role assignment is a secondary feature
@@ -108,7 +110,7 @@ export default function ManageUsersPage() {
         const match = roleAssignments.find(
             (a) => a.userId === user.user_id || (a.username && a.username === user.username)
         );
-        const roleId = match ? match.roleId : 'admin';
+        const roleId = match?.roleId || (legacyUnassignedMigrated ? 'guest' : 'admin');
         const role = roles.find((r) => r.id === roleId);
         const name = role ? role.name : roleId;
         const key = String(roleId || '').toLowerCase();

@@ -49,6 +49,8 @@ export function getLightEffectiveCapability(light, mapping = null) {
     const hasRGBMode = modes.some((m) => RGB_MODES.has(m));
     const hasCCTMode = modes.includes('color_temp');
 
+    const mode = attrs.color_mode;
+    if (mode === 'color_temp' || mode === 'white') return 'cct';
     if (hasRGBMode && hasCCTMode) return 'rgb';
     if (hasRGBMode) return 'rgb';
     if (hasCCTMode) return 'cct';

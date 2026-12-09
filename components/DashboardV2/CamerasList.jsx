@@ -56,6 +56,7 @@ function buildRows(cameras, columns) {
 const CameraPreview = memo(function CameraPreview({
     cam,
     service,
+    mediaBase = '',
     sensorIds = [],
     entityMap = {},
     active = true,
@@ -80,7 +81,7 @@ const CameraPreview = memo(function CameraPreview({
         setHasFrame(false);
         setStreamFailed(false);
         setUseHa(cameraUsesHaFeed(cam));
-    }, [cam?.id, cam?.entity_id, cam?.name]);
+    }, [cam?.id, cam?.entity_id, cam?.name, mediaBase]);
 
     useEffect(() => {
         if (!active || hasFrame || failed || haLive) return undefined;
@@ -175,6 +176,7 @@ const CameraPreview = memo(function CameraPreview({
 function CamerasList({
     frigateCameras,
     service,
+    mediaBase = '',
     onCameraPress,
     columns = 2,
     cameraSensors = {},
@@ -273,6 +275,7 @@ function CamerasList({
             <CameraPreview
                 cam={cam}
                 service={service}
+                mediaBase={mediaBase}
                 active={live}
                 startDelayMs={Math.min(index * 80, 400)}
                 sensorIds={resolveSensorIds(cam, cameraSensors)}

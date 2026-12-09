@@ -178,7 +178,7 @@ export default function AppRolesPage() {
     const userCountByRoleId = useMemo(() => {
         const counts = {};
         users.forEach((u) => {
-            const rid = u.roleId || 'admin';
+            const rid = u.roleId || 'guest';
             counts[rid] = (counts[rid] || 0) + 1;
         });
         return counts;
@@ -255,7 +255,7 @@ export default function AppRolesPage() {
         if (roleId === 'admin') return;
         Alert.alert(
             'Delete role?',
-            'Users on it will fall back to Admin until you reassign them.',
+            'Users on it will fall back to Guest until you reassign them.',
             [
                 { text: 'Cancel', style: 'cancel' },
                 {
@@ -264,7 +264,7 @@ export default function AppRolesPage() {
                     onPress: () => {
                         setDirty(true);
                         setRoles((prev) => prev.filter((r) => r.id !== roleId));
-                        setUsers((prev) => prev.map((u) => (u.roleId === roleId ? { ...u, roleId: 'admin' } : u)));
+                        setUsers((prev) => prev.map((u) => (u.roleId === roleId ? { ...u, roleId: 'guest' } : u)));
                     },
                 },
             ],

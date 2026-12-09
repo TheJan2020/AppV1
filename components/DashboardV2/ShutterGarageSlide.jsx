@@ -534,6 +534,7 @@ const styles = StyleSheet.create({
         padding: PADDING,
         overflow: 'hidden',
         position: 'relative',
+        direction: 'ltr',
     },
     pillTrack: {
         // translucent white track — exact copy from SlideAction

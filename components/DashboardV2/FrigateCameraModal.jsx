@@ -254,7 +254,7 @@ function LiveStream({ service, camera, sensorIds, entityMap, cameraToken = '' })
         setPreferHaSnapshot(false);
         setHaStreamFailed(false);
         setHasFrame(false);
-    }, [camera?.id, camera?.entity_id, camera?.name]);
+    }, [camera?.id, camera?.entity_id, camera?.name, service?.adminUrl, service?.haUrl]);
 
     if (!service || !cameraName) {
         return (

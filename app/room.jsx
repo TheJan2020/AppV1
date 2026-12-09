@@ -5,6 +5,7 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { HAService } from '../services/ha';
 import RoomDetailView from '../components/DashboardV2/RoomDetailView';
 import { peekRoomPageBootstrap } from '../utils/roomPageBootstrap';
+import { areasChosenInAdmin, mergeIncomingBadgeConfig } from '../utils/roomAreas';
 import { mergeRegistryAreaStamps } from '../services/haBackendCache';
 import { useRoomAreaEntities } from '../hooks/useRoomAreaEntities';
 import { applyHaStateChangedEvent, applyClimateServiceToEntity } from '../utils/haEntityMerge';
@@ -12,6 +13,8 @@ import { HA_STATUS, ADMIN_STATUS } from '../utils/haEntityHealth';
 import { useHaSystemHealth } from '../hooks/useHaSystemHealth';
 import { fetchEnrichedLightMappings } from '../utils/lightMappingsClient';
 import { fetchAppRole, areaVisibleForRole } from '../services/appRole';
+import { connectionConfigFromProfile, withFailoverUrls } from '../services/connectionEndpoints';
+import { authFetch } from '../utils/authFetch';
 import { StatusBar } from 'expo-status-bar';
 
 /** Expo Router may pass repeated query keys as string[]. Normalize for area matching. */
@@ -57,9 +60,12 @@ export default function RoomPage() {
     const [connectionConfig, setConnectionConfig] = useState(() =>
         initialPayload
             ? {
-                url: initialPayload.haUrl || '',
+                url: initialPayload.haUrl || initialPayload.haUrlLive || '',
                 token: initialPayload.haToken || '',
                 adminUrl: initialPayload.adminUrl || '',
+                haUrlLive: initialPayload.haUrlLive || initialPayload.haUrl || '',
+                haUrlLocal: initialPayload.haUrlLocal || '',
+                adminUrlLocal: initialPayload.adminUrlLocal || '',
                 loaded: true,
             }
             : { url: '', token: '', adminUrl: '', loaded: false }
@@ -82,12 +88,7 @@ export default function RoomPage() {
                 const profiles = JSON.parse(profilesJson);
                 const activeProfile = profiles.find(p => p.id === activeProfileId);
                 if (activeProfile) {
-                    setConnectionConfig({
-                        url: activeProfile.haUrl,
-                        token: activeProfile.haToken,
-                        adminUrl: activeProfile.adminUrl || '',
-                        loaded: true
-                    });
+                    setConnectionConfig(connectionConfigFromProfile(activeProfile));
                     return;
                 }
             }
@@ -107,18 +108,25 @@ export default function RoomPage() {
     useEffect(() => {
         if (!connectionConfig.loaded) return;
         const { url, token } = connectionConfig;
+        const haUrl = connectionConfig.haUrlLive || url;
 
-        if (!url || !token) {
+        if (!haUrl || !token) {
             setHaStatus(HA_STATUS.NOT_CONFIGURED);
             setLoading(false);
             return;
         }
 
         setHaStatus(HA_STATUS.LOADING);
-        service.current = new HAService(url, token);
+        service.current = new HAService(haUrl, token, {
+            fallbackUrl: connectionConfig.haUrlLocal,
+        });
         service.current.connect();
 
         service.current.subscribe(data => {
+            if (data.type === 'endpoint_switched') {
+                setConnectionConfig((prev) => withFailoverUrls(prev, data));
+                return;
+            }
             if (data.type === 'connected') {
                 setHaStatus(HA_STATUS.CONNECTED);
                 Promise.all([
@@ -173,7 +181,7 @@ export default function RoomPage() {
                 }
             }
         };
-    }, [connectionConfig.loaded, connectionConfig.url, connectionConfig.token]);
+    }, [connectionConfig.loaded, connectionConfig.url, connectionConfig.token, connectionConfig.haUrlLive, connectionConfig.haUrlLocal]);
 
     useEffect(() => {
         if (!connectionConfig.loaded || !connectionConfig.adminUrl || badgeConfig) return;
@@ -181,9 +189,9 @@ export default function RoomPage() {
         const adminUrl = connectionConfig.adminUrl;
         const configUrl = (adminUrl.endsWith('/') ? `${adminUrl}api/config` : `${adminUrl}/api/config`) + `?t=${Date.now()}`;
 
-        fetch(configUrl, { headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' } })
+        authFetch(configUrl, { headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' } }, connectionConfig.token)
             .then(res => res.json())
-            .then(data => setBadgeConfig(data))
+            .then(data => setBadgeConfig((prev) => mergeIncomingBadgeConfig(prev, data)))
             .catch(e => console.log('[RoomPage] Error loading admin config:', e));
     }, [connectionConfig.loaded, connectionConfig.adminUrl, badgeConfig]);
 
@@ -213,7 +221,8 @@ export default function RoomPage() {
     }, [appRole, connectionConfig.loaded, connectionConfig.adminUrl, connectionConfig.token]);
 
     useEffect(() => {
-        if (!appRole || !area_id) return;
+        if (!appRole || appRole.roleId === 'pending' || !area_id) return;
+        if (!areasChosenInAdmin(badgeConfig).length) return;
         if (!areaVisibleForRole(area_id, appRole, badgeConfig)) {
             router.back();
         }
@@ -225,7 +234,7 @@ export default function RoomPage() {
         const adminUrl = connectionConfig.adminUrl;
         const baseUrl = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
 
-        fetchEnrichedLightMappings(baseUrl, fetch)
+        fetchEnrichedLightMappings(baseUrl, authFetch)
             .then(data => {
                 if (Array.isArray(data)) {
                     setLightMappings(data);
@@ -274,6 +283,7 @@ export default function RoomPage() {
         switches,
         automations,
         scripts,
+        booleans,
     } = useRoomAreaEntities({
         room,
         registryAreas,
@@ -319,6 +329,7 @@ export default function RoomPage() {
                 switches={switches}
                 automations={automations}
                 scripts={scripts}
+                booleans={booleans}
                 allEntities={entities}
                 onToggle={handleToggle}
                 onClose={() => router.back()}
@@ -340,6 +351,7 @@ export default function RoomPage() {
                 systemHealthBanner={systemHealth.banner}
                 canControlHa={systemHealth.canControlHa}
                 appRole={appRole}
+                badgeConfig={badgeConfig}
             />
         </View>
     );

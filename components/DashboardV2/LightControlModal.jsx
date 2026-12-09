@@ -16,14 +16,17 @@ import { X, Power } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import SmoothSlider from './SmoothSlider';
 import { lightSupportsBrightness } from '../../utils/lightCapabilities';
+import {
+    colorTempKelvinBounds,
+    kelvinToSliderPct,
+    readColorTempKelvin,
+    sliderPctToKelvin,
+} from '../../utils/lightServicePayload';
 
 // ── CCT helpers ───────────────────────────────────────────────────────────
-const CCT_MIN = 2700;
-const CCT_MAX = 6500;
-const kelvinToPct = (k) => ((k - CCT_MIN) / (CCT_MAX - CCT_MIN)) * 100;
-const pctToKelvin = (p) => Math.round(CCT_MIN + (p / 100) * (CCT_MAX - CCT_MIN));
 const cctColor = (k) => {
-    if (k < 3000) return '#FF9F43';
+    if (k <= 2200) return '#FFD000';
+    if (k < 3000) return '#FFB300';
     if (k < 4000) return '#FFE082';
     if (k < 5500) return '#FFF8E1';
     return '#D6F5FF';
@@ -58,7 +61,7 @@ function rgbToHue([r, g, b]) {
 const MODAL_THUMB = 30;
 const MODAL_TRACK_H = 34;
 
-function ModalGradientSlider({ value, max = 100, gradientColors, thumbColor, onChange, onRelease }) {
+function ModalGradientSlider({ value, max = 100, gradientColors, thumbColor, onChange, onRelease, showBubble = true }) {
     return (
         <SmoothSlider
             value={value}
@@ -69,7 +72,7 @@ function ModalGradientSlider({ value, max = 100, gradientColors, thumbColor, onC
             thumbSize={MODAL_THUMB}
             sliderHeight={MODAL_TRACK_H}
             thumbColor={thumbColor}
-            showBubble
+            showBubble={showBubble}
             trackBg={
                 <LinearGradient
                     colors={gradientColors}
@@ -102,8 +105,10 @@ export default function LightControlModal({ visible, onClose, light, colorCapabi
     const attrs = light?.stateObj?.attributes || {};
     const isOn  = light?.stateObj?.state === 'on';
 
+    const initBounds = colorTempKelvinBounds(attrs);
+    const initKelvin = readColorTempKelvin(attrs);
     const initBright = isOn ? Math.round(((attrs.brightness ?? 200) / 255) * 100) : 50;
-    const initCCT    = attrs.color_temp_kelvin ? kelvinToPct(attrs.color_temp_kelvin) : 30;
+    const initCCT    = initKelvin != null ? kelvinToSliderPct(initKelvin, initBounds) : 30;
     const initHue    = attrs.rgb_color ? (rgbToHue(attrs.rgb_color) / 360) * 100 : 0;
 
     const [brightPct, setBrightPct] = useState(initBright);
@@ -115,7 +120,8 @@ export default function LightControlModal({ visible, onClose, light, colorCapabi
         const a  = light.stateObj?.attributes || {};
         const on = light.stateObj?.state === 'on';
         setBrightPct(on ? Math.round(((a.brightness ?? 200) / 255) * 100) : 50);
-        setCctPct(a.color_temp_kelvin ? kelvinToPct(a.color_temp_kelvin) : 30);
+        const liveKelvin = readColorTempKelvin(a);
+        setCctPct(liveKelvin != null ? kelvinToSliderPct(liveKelvin, colorTempKelvinBounds(a)) : 30);
         setHuePct(a.rgb_color ? (rgbToHue(a.rgb_color) / 360) * 100 : 0);
     }, [light?.entity_id]);
 
@@ -138,7 +144,8 @@ export default function LightControlModal({ visible, onClose, light, colorCapabi
     const isCCT       = resolvedCapability === 'cct';
     const isRGB       = resolvedCapability === 'rgb';
     const showBrightness = lightSupportsBrightness(attrs, { colorCapability: resolvedCapability });
-    const kelvin      = pctToKelvin(cctPct);
+    const cctBounds   = colorTempKelvinBounds(attrs);
+    const kelvin      = sliderPctToKelvin(cctPct, cctBounds);
     const [hr, hg, hb] = hueToRgb((huePct / 100) * 360);
     const hueColorStr = `rgb(${hr},${hg},${hb})`;
 
@@ -208,29 +215,37 @@ export default function LightControlModal({ visible, onClose, light, colorCapabi
                             <ModalGradientSlider
                                 value={cctPct}
                                 max={100}
-                                gradientColors={['#FF9F43', '#FFE082', '#FFF8E1', '#D6F5FF', '#A8CFFF']}
+                                gradientColors={['#FFD000', '#FFE082', '#FFF8E1', '#D6F5FF', '#A8CFFF']}
                                 thumbColor={cctColor(kelvin)}
+                                showBubble={false}
                                 onChange={setCctPct}
                                 onRelease={(v) => {
                                     Haptics.selectionAsync();
-                                    onUpdate(light.entity_id, { kelvin: pctToKelvin(v) });
+                                    onUpdate(light.entity_id, { kelvin: sliderPctToKelvin(v, cctBounds) });
                                 }}
                             />
                         </View>
                         <View style={styles.presetRow}>
-                            {CCT_PRESETS.map((p) => (
+                            {CCT_PRESETS.map((p) => {
+                                const presetK = p.k === 2700
+                                    ? cctBounds.min
+                                    : p.k === 6500
+                                        ? cctBounds.max
+                                        : Math.max(cctBounds.min, Math.min(cctBounds.max, p.k));
+                                return (
                                 <TouchableOpacity
-                                    key={p.k}
+                                    key={p.label}
                                     style={[styles.cctChip, { backgroundColor: p.bg }]}
                                     onPress={() => {
                                         Haptics.selectionAsync();
-                                        setCctPct(kelvinToPct(p.k));
-                                        onUpdate(light.entity_id, { kelvin: p.k });
+                                        setCctPct(kelvinToSliderPct(presetK, cctBounds));
+                                        onUpdate(light.entity_id, { kelvin: presetK });
                                     }}
                                 >
                                     <Text style={styles.cctChipText}>{p.label}</Text>
                                 </TouchableOpacity>
-                            ))}
+                                );
+                            })}
                         </View>
                     </>
                 )}

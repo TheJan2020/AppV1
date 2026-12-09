@@ -226,7 +226,7 @@ private struct HomeScenesView: View {
     @Environment(\.widgetFamily) private var family
 
     private var isLarge: Bool { family == .systemLarge }
-    private var isMedium: Bool { family == .systemMedium }
+    private var showNames: Bool { SceneWidgetStore.loadShowNames() }
 
     var body: some View {
         let items = Array(scenes.prefix(4))
@@ -248,16 +248,18 @@ private struct HomeScenesView: View {
                         tile(items, index: 3)
                     }
                 }
-                .padding(isLarge ? 10 : 6)
+                .padding(isLarge ? 14 : 10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .containerBackground(for: .widget) {
-            Color(red: 0.035, green: 0.035, blue: 0.102)
+            Color(red: 0.075, green: 0.078, blue: 0.165)
         }
     }
 
-    private var gap: CGFloat { isLarge ? 10 : 6 }
+    private var gap: CGFloat { isLarge ? 12 : 8 }
+
+    private var corner: CGFloat { isLarge ? 22 : 16 }
 
     @ViewBuilder
     private func tile(_ items: [SceneWidgetStore.Scene], index: Int) -> some View {
@@ -266,14 +268,10 @@ private struct HomeScenesView: View {
             let lit = scene.entity_id.hasPrefix("light.") ? lightOn[scene.entity_id] : nil
             let on = lit == true
             Button(intent: RunSceneIntent(entityId: scene.entity_id)) {
-                card(scene, lit: lit, on: on)
+                face(scene, on: on)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(red: on ? 0.071 : 0.051, green: on ? 0.071 : 0.051, blue: on ? 0.169 : 0.110))
-                    .clipShape(RoundedRectangle(cornerRadius: isLarge ? 22 : 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: isLarge ? 22 : 14, style: .continuous)
-                            .stroke(on ? Color(red: 0.482, green: 0.184, blue: 0.745) : Color(white: 0.376), lineWidth: 1.5)
-                    )
+                    .background { tileFill(on: on) }
+                    .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
             }
             .buttonStyle(.plain)
         } else {
@@ -282,52 +280,84 @@ private struct HomeScenesView: View {
     }
 
     @ViewBuilder
-    private func card(_ scene: SceneWidgetStore.Scene, lit: Bool?, on: Bool) -> some View {
-        let iconSide: CGFloat = isLarge ? 44 : (isMedium ? 28 : 26)
-        let glyph = iconSide * 0.62
-        if isMedium || isLarge {
-            HStack(spacing: isLarge ? 10 : 6) {
-                iconWell(scene, on: on, side: iconSide, glyph: glyph)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(widgetTitle(scene))
-                        .font(.system(size: isLarge ? 15 : 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.7)
-                    statusLine(scene, lit: lit, on: on)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, isLarge ? 12 : 8)
+    private func tileFill(on: Bool) -> some View {
+        if on {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.227, green: 0.463, blue: 0.580),
+                    Color(red: 0.180, green: 0.369, blue: 0.490),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
         } else {
-            VStack(spacing: 4) {
-                iconWell(scene, on: on, side: iconSide, glyph: glyph)
-                Text(widgetTitle(scene))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.6)
-                statusLine(scene, lit: lit, on: on)
-            }
-            .padding(6)
+            Color(red: 0.133, green: 0.137, blue: 0.259)
         }
     }
 
-    private func iconWell(_ scene: SceneWidgetStore.Scene, on: Bool, side: CGFloat, glyph: CGFloat) -> some View {
-        ZStack {
-            Circle().fill(on ? Color(red: 0.482, green: 0.184, blue: 0.745) : Color.white.opacity(0.08))
-            LockGlyph(scene: scene, size: glyph, tint: on ? .black : .white)
+    private func face(_ scene: SceneWidgetStore.Scene, on: Bool) -> some View {
+        VStack(spacing: showNames ? (isLarge ? 8 : 5) : 0) {
+            tileGlyph(scene, on: on)
+            if showNames {
+                Text(widgetTitle(scene))
+                    .font(.system(size: isLarge ? 16 : 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
         }
-        .frame(width: side, height: side)
+        .padding(.horizontal, 6)
+        .padding(.vertical, showNames ? 8 : 0)
     }
 
     @ViewBuilder
-    private func statusLine(_ scene: SceneWidgetStore.Scene, lit: Bool?, on: Bool) -> some View {
-        if scene.entity_id.hasPrefix("light."), lit != nil {
-            Text(on ? "ON" : "OFF")
-                .font(.system(size: isLarge ? 12 : 10, weight: .semibold))
-                .foregroundStyle(on ? Color(red: 0.267, green: 0.784, blue: 0.792) : Color.white.opacity(0.40))
+    private func tileGlyph(_ scene: SceneWidgetStore.Scene, on: Bool) -> some View {
+        let side: CGFloat = isLarge ? (showNames ? 52 : 72) : (showNames ? 28 : 40)
+        let ink: Color = on ? .white : Color(red: 0.580, green: 0.592, blue: 0.714)
+        let custom = !scene.icon.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !custom && scene.entity_id.hasPrefix("light.") {
+            WidgetBulb(on: on, color: ink)
+                .frame(width: side, height: side)
+        } else {
+            LockGlyph(scene: scene, size: side * 0.72, tint: ink)
+                .frame(width: side, height: side)
+        }
+    }
+}
+
+/// Outline bulb. On adds the short rays from the home-screen design.
+private struct WidgetBulb: View {
+    var on: Bool
+    var color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let s = min(size.width, size.height)
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let radius = s * (on ? 0.20 : 0.24)
+            let bulb = CGPoint(x: center.x, y: center.y - s * (on ? 0.08 : 0.04))
+            let line = max(1.3, s * 0.055)
+            var glass = Path()
+            glass.addEllipse(in: CGRect(x: bulb.x - radius, y: bulb.y - radius, width: radius * 2, height: radius * 2))
+            context.stroke(glass, with: .color(color), lineWidth: line)
+            let neck = CGRect(x: center.x - radius * 0.42, y: bulb.y + radius * 0.78, width: radius * 0.84, height: s * 0.07)
+            context.fill(Path(roundedRect: neck, cornerRadius: 1), with: .color(color))
+            let base = CGRect(x: center.x - radius * 0.30, y: neck.maxY + s * 0.025, width: radius * 0.60, height: s * 0.045)
+            context.fill(Path(roundedRect: base, cornerRadius: 1), with: .color(color))
+            if on {
+                let inner = radius + s * 0.07
+                let outer = inner + s * 0.11
+                for step in [-3, -2, -1, 0, 1, 2, 3] {
+                    let angle = Double(step) * .pi / 4 - .pi / 2
+                    let start = CGPoint(x: bulb.x + CGFloat(cos(angle)) * inner, y: bulb.y + CGFloat(sin(angle)) * inner)
+                    let end = CGPoint(x: bulb.x + CGFloat(cos(angle)) * outer, y: bulb.y + CGFloat(sin(angle)) * outer)
+                    var ray = Path()
+                    ray.move(to: start)
+                    ray.addLine(to: end)
+                    context.stroke(ray, with: .color(color), style: StrokeStyle(lineWidth: line, lineCap: .round))
+                }
+            }
         }
     }
 }

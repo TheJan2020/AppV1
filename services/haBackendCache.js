@@ -4,15 +4,18 @@
  * the phone's WebSocket `get_states` (~3000 entities).
  */
 
+import { authFetch } from '../utils/authFetch';
+
 function adminBase(adminUrl) {
     return String(adminUrl || '').replace(/\/+$/, '');
 }
 
-async function fetchJson(url, headers, signal) {
-    const res = await fetch(url, {
+async function fetchJson(url, headers, signal, timeoutMs = 10000) {
+    const res = await authFetch(url, {
         method: 'GET',
         headers,
         signal,
+        timeoutMs,
     });
     if (!res.ok) return null;
     return res.json().catch(() => null);

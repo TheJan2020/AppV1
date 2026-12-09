@@ -418,15 +418,18 @@ function GaragePill({
     const opensFromMiddle   = openStyle === 'middle';
     const hasSnappedRef     = useRef(false);
     const widthRef          = useRef(0);
+    const dragStart         = useSharedValue(0);
+    const isOpenSV          = useSharedValue(isOpen ? 1 : 0);
 
-    const [dragging, setDragging] = useState(false);
+    useEffect(() => {
+        isOpenSV.value = isOpen ? 1 : 0;
+    }, [isOpen, isOpenSV]);
 
     const snapKnob = (w, mode = 'instant') => {
         if (w <= 0) return;
         const max = Math.max(0, w - KNOB);
         maxTravelSV.value = max;
-        if (inTransit) return;
-        const target = isOpen ? max : 0;
+        const target = (inTransit ? goingUp : isOpen) ? max : 0;
         if (mode === 'spring') {
             translateX.value = withSpring(target, { damping: 18 });
         } else if (mode === 'timing') {
@@ -443,13 +446,15 @@ function GaragePill({
     }, [focusKey]);
 
     useEffect(() => {
-        if (widthRef.current <= 0 || inTransit) return;
+        if (widthRef.current <= 0) return;
         snapKnob(
             widthRef.current,
-            userInitiatedRef.current ? 'spring' : (hasSnappedRef.current ? 'timing' : 'instant'),
+            userInitiatedRef.current || inTransit
+                ? 'spring'
+                : (hasSnappedRef.current ? 'timing' : 'instant'),
         );
-        userInitiatedRef.current = false;
-    }, [isOpen, inTransit]);
+        if (!inTransit) userInitiatedRef.current = false;
+    }, [isOpen, inTransit, goingUp]);
 
     const onLayout = (e) => {
         const w = e.nativeEvent.layout.width;
@@ -525,40 +530,29 @@ function GaragePill({
         .activeOffsetX([-20, 20])
         .failOffsetY([-12, 12])
         .onBegin(() => {
-            const max = maxTravelSV.value;
-            if (isOpen) translateX.value = max;
-        })
-        .onStart(() => {
-            runOnJS(setDragging)(true);
+            dragStart.value = translateX.value;
         })
         .onUpdate(e => {
             const max = maxTravelSV.value;
             if (max < 48) return;
-            if (isOpen) {
-                translateX.value = Math.min(Math.max(max + e.translationX, 0), max);
-            } else {
-                translateX.value = Math.min(Math.max(e.translationX, 0), max);
-            }
+            translateX.value = Math.min(Math.max(dragStart.value + e.translationX, 0), max);
         })
         .onEnd(() => {
             const max = maxTravelSV.value;
+            const open = isOpenSV.value === 1;
             if (max < 48) {
-                translateX.value = isOpen ? max : 0;
-                runOnJS(setDragging)(false);
+                translateX.value = open ? max : 0;
                 return;
             }
-            const mid = max * 0.55;
-            if (isOpen) {
-                if (translateX.value < mid) runOnJS(startTransit)('closing');
-                else translateX.value = withSpring(max);
+            if (!open && translateX.value > max * 0.55) {
+                translateX.value = withSpring(max, { damping: 18 });
+                runOnJS(startTransit)('opening');
+            } else if (open && translateX.value < max * 0.45) {
+                translateX.value = withSpring(0, { damping: 18 });
+                runOnJS(startTransit)('closing');
             } else {
-                if (translateX.value > mid) runOnJS(startTransit)('opening');
-                else translateX.value = withSpring(0);
+                translateX.value = withSpring(open ? max : 0);
             }
-            runOnJS(setDragging)(false);
-        })
-        .onFinalize(() => {
-            runOnJS(setDragging)(false);
         });
 
     const knobAnimStyle = useAnimatedStyle(() => ({
@@ -582,9 +576,6 @@ function GaragePill({
     const arrowAnimStyle = useAnimatedStyle(() => ({
         transform: [{ translateY: arrowY.value }],
     }));
-    const slabStyle = useAnimatedStyle(() => ({
-        transform: [{ translateY: (openingSV.value > 0 ? -1 : 1) * progress.value * 16 }],
-    }));
     const middleLeftStyle = useAnimatedStyle(() => {
         const spread = (openingSV.value > 0 ? progress.value : 1 - progress.value) * 18;
         return { transform: [{ translateX: -spread }] };
@@ -604,12 +595,10 @@ function GaragePill({
         ? (goingUp ? 'rgba(255,59,59,0.70)' : 'rgba(137,71,202,0.60)')
         : C_BORDER;
 
-    const idlePad = isOpen
+    const showOpenLook = inTransit ? goingUp : isOpen;
+    const idlePad = showOpenLook
         ? { paddingLeft: 14, paddingRight: KNOB + 8 }
         : { paddingLeft: KNOB + 8, paddingRight: 14 };
-    // Idle-open: pin to the right so it is correct on first paint (app load)
-    // before onLayout. `left: undefined` does not clear styles.knob.left.
-    const pinOpenRight = isOpen && !inTransit && !dragging;
 
     return (
         <GestureDetector gesture={pan}>
@@ -618,56 +607,56 @@ function GaragePill({
                 style={[styles.pill, { backgroundColor: pillBg, borderColor: border }]}
                 onLayout={onLayout}
             >
-
-                {inTransit ? (
-                    <View style={styles.garageTransitCenter} pointerEvents="none">
-                        {opensFromMiddle ? (
-                            <View style={styles.middleDoors}>
-                                <Animated.View style={[styles.doorLeaf, { backgroundColor: transitColor }, middleLeftStyle]} />
-                                <Animated.View style={[styles.doorLeaf, { backgroundColor: transitColor }, middleRightStyle]} />
-                            </View>
-                        ) : (
-                            <Animated.View style={[styles.doorSlab, { borderColor: transitColor }, slabStyle]}>
+                <Animated.View
+                    style={[
+                        styles.pillLabelWrap,
+                        idlePad,
+                        inTransit ? { opacity: 1 } : idleLabelStyle,
+                    ]}
+                    pointerEvents="none"
+                >
+                    {inTransit ? (
+                        <View style={styles.transitRow}>
+                            {opensFromMiddle ? (
+                                <View style={styles.middleDoors}>
+                                    <Animated.View style={[styles.doorLeaf, { backgroundColor: transitColor }, middleLeftStyle]} />
+                                    <Animated.View style={[styles.doorLeaf, { backgroundColor: transitColor }, middleRightStyle]} />
+                                </View>
+                            ) : (
                                 <Animated.View style={arrowAnimStyle}>
                                     {goingUp
-                                        ? <ChevronUp size={22} color={transitColor} strokeWidth={2.5} />
-                                        : <ChevronDown size={22} color={transitColor} strokeWidth={2.5} />
+                                        ? <ChevronUp size={18} color={transitColor} strokeWidth={2.5} />
+                                        : <ChevronDown size={18} color={transitColor} strokeWidth={2.5} />
                                     }
                                 </Animated.View>
-                            </Animated.View>
-                        )}
-                    </View>
-                ) : (
-                    <>
-                        <Animated.View style={[styles.pillLabelWrap, idlePad, idleLabelStyle]} pointerEvents="none">
-                            <Text style={styles.pillLabelName} numberOfLines={1}>{name}</Text>
-                        </Animated.View>
-                        <Animated.View
-                            style={[
-                                styles.knob,
-                                pinOpenRight ? { left: 'auto', right: 0 } : knobAnimStyle,
-                            ]}
-                            pointerEvents="none"
-                        >
-                            {isOpen ? (
-                                // Outlined circle for open
-                                <View style={[StyleSheet.absoluteFill, { borderRadius: KNOB / 2, borderWidth: 2, borderColor: C_PURPLE, backgroundColor: 'transparent' }]} />
-                            ) : (
-                                // Filled gradient for closed
-                                <LinearGradient
-                                    colors={['#602FBE', '#7B2FBE']}
-                                    start={{ x: 0, y: 0.5 }}
-                                    end={{ x: 1, y: 0.5 }}
-                                    style={StyleSheet.absoluteFill}
-                                />
                             )}
-                            {isOpen
-                                ? <GarageOpenIcon size={28} color={C_PURPLE} />
-                                : <GarageClosedIcon size={28} color="#fff" />
-                            }
-                        </Animated.View>
-                    </>
-                )}
+                            <Text style={[styles.pillLabelName, { color: transitColor, fontWeight: '700' }]}>
+                                {goingUp ? 'Opening…' : 'Closing…'}
+                            </Text>
+                        </View>
+                    ) : (
+                        <Text style={styles.pillLabelName} numberOfLines={1}>{name}</Text>
+                    )}
+                </Animated.View>
+                <Animated.View
+                    style={[styles.knob, knobAnimStyle]}
+                    pointerEvents="none"
+                >
+                    {showOpenLook ? (
+                        <View style={[StyleSheet.absoluteFill, { borderRadius: KNOB / 2, borderWidth: 2, borderColor: C_PURPLE, backgroundColor: 'transparent' }]} />
+                    ) : (
+                        <LinearGradient
+                            colors={['#602FBE', '#7B2FBE']}
+                            start={{ x: 0, y: 0.5 }}
+                            end={{ x: 1, y: 0.5 }}
+                            style={StyleSheet.absoluteFill}
+                        />
+                    )}
+                    {showOpenLook
+                        ? <GarageOpenIcon size={28} color={C_PURPLE} />
+                        : <GarageClosedIcon size={28} color="#fff" />
+                    }
+                </Animated.View>
 
                 {inTransit && (
                     <View style={styles.progressTrack} pointerEvents="none">
@@ -1337,6 +1326,8 @@ const styles = StyleSheet.create({
         position: 'relative',
         borderWidth: 1,
         borderColor: C_BORDER,
+        // Keep knob on the physical left so Arabic RTL cannot reverse drag.
+        direction: 'ltr',
     },
     pillLabelWrap: {
         ...StyleSheet.absoluteFillObject,
@@ -1346,6 +1337,7 @@ const styles = StyleSheet.create({
     transitRow: {
         flexDirection: 'row',
         alignItems: 'center',
+        gap: 8,
     },
     garageTransitCenter: {
         ...StyleSheet.absoluteFillObject,

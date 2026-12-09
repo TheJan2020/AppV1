@@ -9,13 +9,64 @@ function titleCaseWords(s) {
         .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+/**
+ * Rooms chosen in Floors & Rooms.
+ * GET /api/config puts a Home Assistant-filtered copy in selected_areas and the
+ * real admin list in selected_areas_saved. A short HA cache must not hide rooms.
+ */
+export function areasChosenInAdmin(badgeConfig) {
+    const saved = Array.isArray(badgeConfig?.selected_areas_saved)
+        ? badgeConfig.selected_areas_saved.filter((area) => area?.area_id)
+        : [];
+    const live = Array.isArray(badgeConfig?.selected_areas)
+        ? badgeConfig.selected_areas.filter((area) => area?.area_id)
+        : [];
+    if (saved.length && saved.length >= live.length) return saved;
+    if (live.length) return live;
+    return saved;
+}
+
+/**
+ * Apply a config payload without letting an empty or HA-filtered snapshot
+ * erase the rooms already on screen. An explicit empty selection still clears.
+ */
+export function mergeIncomingBadgeConfig(prev, next) {
+    if (!next || typeof next !== 'object' || Array.isArray(next)) return prev ?? null;
+    const prevObj = prev && typeof prev === 'object' && !Array.isArray(prev) ? prev : null;
+    const merged = prevObj ? { ...prevObj, ...next } : { ...next };
+    const incoming = areasChosenInAdmin(next);
+    const previous = areasChosenInAdmin(prevObj);
+    const explicitlyCleared = Array.isArray(next.selected_areas)
+        && next.selected_areas.length === 0
+        && Array.isArray(next.selected_areas_saved)
+        && next.selected_areas_saved.length === 0;
+    if (!incoming.length && previous.length && !explicitlyCleared) {
+        merged.selected_areas = prevObj.selected_areas;
+        merged.selected_areas_saved = prevObj.selected_areas_saved;
+        if (prevObj.room_parent_map) merged.room_parent_map = prevObj.room_parent_map;
+        if (Array.isArray(prevObj.dashboard_area_ids)) merged.dashboard_area_ids = prevObj.dashboard_area_ids;
+        return merged;
+    }
+    if (incoming.length) {
+        merged.selected_areas = incoming;
+        const liveCount = Array.isArray(next.selected_areas) ? next.selected_areas.length : 0;
+        if (incoming.length > liveCount) {
+            delete merged.room_parent_map;
+            delete merged.dashboard_area_ids;
+        }
+    }
+    return merged;
+}
+
 /** @returns {Map<string, string>} child area_id → parent area_id */
 export function buildExplicitParentMap(badgeConfig = null) {
     const map = new Map();
-    const selected = badgeConfig?.selected_areas;
-    if (!Array.isArray(selected)) return map;
+    const selected = areasChosenInAdmin(badgeConfig);
+    if (!selected.length) return map;
 
-    if (badgeConfig?.room_parent_map && typeof badgeConfig.room_parent_map === 'object') {
+    const liveCount = Array.isArray(badgeConfig?.selected_areas) ? badgeConfig.selected_areas.length : 0;
+    const parentMapIsComplete = liveCount > 0 && liveCount >= selected.length;
+    if (parentMapIsComplete && badgeConfig?.room_parent_map && typeof badgeConfig.room_parent_map === 'object') {
         for (const [childId, parentId] of Object.entries(badgeConfig.room_parent_map)) {
             if (childId && parentId && childId !== parentId) {
                 map.set(childId, parentId);
@@ -54,9 +105,7 @@ export function getSubAreaIds(badgeConfig = null) {
 export function roomsBelongToCurrentHome(rooms = [], registryAreas = [], badgeConfig = null) {
     if (!Array.isArray(rooms) || rooms.length === 0) return false;
     const selectedIds = new Set(
-        (Array.isArray(badgeConfig?.selected_areas) ? badgeConfig.selected_areas : [])
-            .map((a) => a?.area_id)
-            .filter(Boolean),
+        areasChosenInAdmin(badgeConfig).map((a) => a?.area_id).filter(Boolean),
     );
     if (!selectedIds.size) return false;
     return rooms.every((r) => !r?.area_id || selectedIds.has(r.area_id));
@@ -65,9 +114,7 @@ export function roomsBelongToCurrentHome(rooms = [], registryAreas = [], badgeCo
 /** Cached rooms that are in the admin Floors & Rooms selection for this house. */
 export function cachedRoomsForHome(rooms = [], badgeConfig = null) {
     const selectedIds = new Set(
-        (Array.isArray(badgeConfig?.selected_areas) ? badgeConfig.selected_areas : [])
-            .map((a) => a?.area_id)
-            .filter(Boolean),
+        areasChosenInAdmin(badgeConfig).map((a) => a?.area_id).filter(Boolean),
     );
     if (!selectedIds.size || !Array.isArray(rooms) || rooms.length === 0) return [];
     return rooms.filter((r) => r?.area_id && selectedIds.has(r.area_id));
@@ -81,9 +128,9 @@ export function cachedRoomsForHome(rooms = [], badgeConfig = null) {
  */
 export function getSelectedAreasForDashboard(registryAreas = [], badgeConfig = null) {
     const allAreas = Array.isArray(registryAreas) ? registryAreas : [];
-    const selected = badgeConfig?.selected_areas;
+    const selected = areasChosenInAdmin(badgeConfig);
 
-    if (!Array.isArray(selected) || selected.length === 0) {
+    if (!selected.length) {
         return [];
     }
 

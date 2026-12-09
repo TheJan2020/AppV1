@@ -172,19 +172,18 @@ export default function useHAConnection() {
                     }
                 })
                 .catch(err => {
-                    if (err.name !== 'AbortError') {
-                        console.log('[useHAConnection] Config error:', err);
-                        const localAdmin = connectionConfig.adminUrlLocal;
-                        if (localAdmin && localAdmin !== adminUrl) {
-                            setConnectionConfig((prev) => (
-                                prev.adminUrl === localAdmin
-                                    ? prev
-                                    : { ...prev, adminUrl: localAdmin }
-                            ));
-                        } else {
-                            setAdminStatus(ADMIN_STATUS.ERROR);
-                        }
+                    const localAdmin = connectionConfig.adminUrlLocal;
+                    if (localAdmin && localAdmin !== adminUrl) {
+                        setConnectionConfig((prev) => (
+                            prev.adminUrl === localAdmin
+                                ? prev
+                                : { ...prev, adminUrl: localAdmin }
+                        ));
+                        return;
                     }
+                    if (err.name === 'AbortError') return;
+                    console.log('[useHAConnection] Config error:', err);
+                    setAdminStatus(ADMIN_STATUS.ERROR);
                 });
 
             // Alert rules

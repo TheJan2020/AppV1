@@ -51,6 +51,7 @@ export default function RoomSheet({
         switches,
         automations,
         scripts,
+        booleans,
     } = useRoomAreaEntities({
         room,
         registryAreas,
@@ -87,6 +88,7 @@ export default function RoomSheet({
                         switches={switches}
                         automations={automations}
                         scripts={scripts}
+                        booleans={booleans}
                         allEntities={allEntities}
                         onToggle={onToggle}
                         onClose={onClose}
@@ -107,6 +109,7 @@ export default function RoomSheet({
                         canControlHa={canControlHa}
                         appRole={appRole}
                         onCameraPress={onCameraPress}
+                        badgeConfig={badgeConfig}
                     />
         </BottomSheetModal>
     );

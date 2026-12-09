@@ -405,6 +405,7 @@ export default function DashboardV3() {
                     haToken={connectionConfig.token}
                     systemHealthBanner={systemHealth.banner}
                     canControlHa={systemHealth.canControlHa}
+                    badgeConfig={badgeConfig}
                 />
             )}
 

@@ -61,6 +61,7 @@ import {
     getRoomAreaGroup,
     getSelectedAreasForDashboard,
     cachedRoomsForHome,
+    mergeIncomingBadgeConfig,
 } from '../utils/roomAreas';
 import { filterHomeLocks, readHomeAccessFromConfig } from '../utils/homeAccess';
 import { doorOpenScripts, lockModalContactSensors } from '../utils/haHouseDevices';
@@ -73,7 +74,7 @@ import {
     filterCamerasForRole,
     filterRoomsForRole,
     areaAllowedForRole,
-    areaVisibleForRole,
+    canEnterRoom,
     selectedCameraIdsForRole,
     camerasForRoleDisplay,
     frigateCamerasOnly,
@@ -107,6 +108,8 @@ import {
 } from '../services/connectionEndpoints';
 import { probeDashboard, applyBootstrapHaToConfig } from '../services/homeBootstrap';
 import { persistRoomOrder, loadLocalRoomOrder, saveLocalRoomOrder, parentIdsFromConfig, mergeRoomOrder, sameRoomOrder } from '../services/roomOrder';
+import { authFetch } from '../utils/authFetch';
+import { useLanMediaRoute } from '../hooks/useLanMediaRoute';
 import {
     disableCamerasGlobally as disableCamerasGloballyApi,
     requestEnableCameras as requestEnableCamerasApi,
@@ -139,6 +142,7 @@ export default function DashboardV2() {
 
     const service = useRef(null);
     const frigateService = useRef(null); // Frigate Service Ref
+    const mediaEpoch = useLanMediaRoute(connectionConfig, setConnectionConfig, frigateService);
     const profileIdRef = useRef(bootProf?.profileId || null);
     const roomOrderSavingRef = useRef(false);
     const homeKeyRef = useRef(`${bootProf?.profileId || ''}::${toHaHttpUrl(bootProf?.url || '').replace(/\/+$/, '').toLowerCase()}`);
@@ -537,14 +541,11 @@ export default function DashboardV2() {
     const adminUrl = cfg.adminUrl;
         const haToken = cfg.token;
         const baseUrl = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
-        const authHeaders = {
-            'Authorization': `Bearer ${haToken}`,
-            'Content-Type': 'application/json',
-        };
+        const withAuth = (target, opts = {}) => authFetch(target, { ...opts, signal: controller.signal }, haToken);
 
         // 1. Quick Scenes
         const qsUrl = `${baseUrl}api/quick-scenes?t=${Date.now()}`;
-        fetch(qsUrl, { signal: controller.signal, headers: authHeaders })
+        withAuth(qsUrl)
             .then(res => res.json())
             .then(data => {
                 if (Array.isArray(data)) setAllowedQuickScenes(data.map(s => s.entity_id));
@@ -554,8 +555,7 @@ export default function DashboardV2() {
             });
 
         // 2. Lights (+ icon type inference from entity_id)
-        const fetchWithAuth = (url, opts) => fetch(url, { ...opts, headers: authHeaders });
-        fetchEnrichedLightMappings(baseUrl, fetchWithAuth, { signal: controller.signal })
+        fetchEnrichedLightMappings(baseUrl, withAuth, { signal: controller.signal })
             .then(data => {
                 if (Array.isArray(data)) setLightMappings(data);
             })
@@ -563,7 +563,7 @@ export default function DashboardV2() {
 
         // 3. Media
         const mediaUrl = `${baseUrl}api/monitored-entities?type=media_player&t=${Date.now()}`;
-        fetch(mediaUrl, { signal: controller.signal, headers: authHeaders })
+        withAuth(mediaUrl)
             .then(res => res.json())
             .then(data => {
                 if (Array.isArray(data)) setMediaMappings(data);
@@ -572,7 +572,7 @@ export default function DashboardV2() {
 
         // 4. Covers (garage pills on Home)
         const coverUrl = `${baseUrl}api/covers?t=${Date.now()}`;
-        fetch(coverUrl, { signal: controller.signal, headers: authHeaders })
+        withAuth(coverUrl)
             .then(res => res.json())
             .then(data => {
                 if (data.success && Array.isArray(data.covers)) setCoverMappings(data.covers);
@@ -581,7 +581,7 @@ export default function DashboardV2() {
 
         // 6. Climate damper mappings
         const climateUrl = `${baseUrl}api/climate-mappings?t=${Date.now()}`;
-        fetch(climateUrl, { signal: controller.signal, headers: authHeaders })
+        withAuth(climateUrl)
             .then(res => res.json())
             .then(data => {
                 if (data.success && Array.isArray(data.climates)) setClimateMappings(data.climates);
@@ -590,7 +590,7 @@ export default function DashboardV2() {
 
         // 6. Home Access — selected locks + covers
         const haUrl2 = `${baseUrl}api/home-access?t=${Date.now()}`;
-        fetch(haUrl2, { signal: controller.signal, headers: authHeaders })
+        withAuth(haUrl2)
             .then(res => { if (!res.ok) throw new Error(`home-access ${res.status}`); return res.json(); })
             .then(data => {
                 if (data.success) {
@@ -604,7 +604,7 @@ export default function DashboardV2() {
 
         // 7. Lock passage configs
         const lockPassageUrl = `${baseUrl}api/lock-passage?t=${Date.now()}`;
-        fetch(lockPassageUrl, { signal: controller.signal, headers: authHeaders })
+        withAuth(lockPassageUrl)
             .then(res => { if (!res.ok) return {}; return res.json(); })
             .then(data => {
                 if (data.configs) {
@@ -680,10 +680,10 @@ export default function DashboardV2() {
         if (adminUrl) {
             // Append /api/config if not present (assuming env var is base URL)
             const configUrl = (adminUrl.endsWith('/') ? `${adminUrl}api/config` : `${adminUrl}/api/config`) + `?t=${Date.now()}`;
-            fetch(configUrl, { method: 'GET', headers: { ...adminAuthHeaders, 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }, signal: configAbort.signal })
+            authFetch(configUrl, { method: 'GET', headers: { ...adminAuthHeaders, 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }, signal: configAbort.signal }, haToken)
                 .then(res => res.json())
                 .then(data => {
-                    setBadgeConfig(data);
+                    setBadgeConfig((prev) => mergeIncomingBadgeConfig(prev, data));
                     locksArmedRef.current = !!data?.locks_armed;
                     const homeAccess = readHomeAccessFromConfig(data);
                     if (homeAccess.locks !== undefined) setSelectedLockIds(homeAccess.locks);
@@ -696,7 +696,7 @@ export default function DashboardV2() {
                         });
                         lockSensorMapRef.current = sensorMap;
                     }
-                    const backendOrder = parentIdsFromConfig(data);
+                    const backendOrder = parentIdsFromConfig(mergeIncomingBadgeConfig(null, data));
                     if (backendOrder.length && !roomOrderSavingRef.current) {
                         setSavedRoomOrder((prev) => (sameRoomOrder(prev, backendOrder) ? prev : backendOrder));
                         saveLocalRoomOrder(profileIdRef.current, backendOrder);
@@ -704,8 +704,6 @@ export default function DashboardV2() {
                     setAdminStatus(ADMIN_STATUS.OK);
                 })
                 .catch(err => {
-                    if (err.name === 'AbortError') return;
-                    logOperationalIssue('Config', err);
                     const localAdmin = connectionConfig.adminUrlLocal;
                     if (localAdmin && localAdmin !== adminUrl) {
                         setConnectionConfig((prev) => (
@@ -713,14 +711,16 @@ export default function DashboardV2() {
                                 ? prev
                                 : { ...prev, adminUrl: localAdmin }
                         ));
-                    } else {
-                        setAdminStatus(ADMIN_STATUS.ERROR);
+                        return;
                     }
+                    if (err.name === 'AbortError') return;
+                    logOperationalIssue('Config', err);
+                    setAdminStatus(ADMIN_STATUS.ERROR);
                 });
 
             // Fetch Alert Rules
             const alertUrl = (adminUrl.endsWith('/') ? `${adminUrl}api/alerts` : `${adminUrl}/api/alerts`) + `?t=${Date.now()}`;
-            fetch(alertUrl, { signal: configAbort.signal, headers: adminAuthHeaders })
+            authFetch(alertUrl, { signal: configAbort.signal, headers: adminAuthHeaders }, haToken)
                 .then(res => res.json())
                 .then(data => {
                     if (data.success) {
@@ -741,7 +741,7 @@ export default function DashboardV2() {
 
             // Fetch Room Tracking Lookup
             const roomTrackingUrl = (adminUrl.endsWith('/') ? `${adminUrl}api/room-tracking/lookup` : `${adminUrl}/api/room-tracking/lookup`);
-            fetch(roomTrackingUrl, { signal: configAbort.signal, headers: adminAuthHeaders })
+            authFetch(roomTrackingUrl, { signal: configAbort.signal, headers: adminAuthHeaders }, haToken)
                 .then(res => res.json())
                 .then(data => {
                     if (data.success) {
@@ -768,7 +768,7 @@ export default function DashboardV2() {
 
             // Fetch Cover Mappings
             const coverUrl = (adminUrl.endsWith('/') ? `${adminUrl}api/covers` : `${adminUrl}/api/covers`);
-            fetch(coverUrl, { signal: configAbort.signal, headers: adminAuthHeaders })
+            authFetch(coverUrl, { signal: configAbort.signal, headers: adminAuthHeaders }, haToken)
                 .then(res => res.json())
                 .then(data => {
                     if (data.success) {
@@ -1102,9 +1102,9 @@ export default function DashboardV2() {
         if (!adminUrl || !haToken || sensorsRequestedForRef.current === requestKey) return;
         sensorsRequestedForRef.current = requestKey;
         const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
-        fetch(`${base}api/sensors`, {
-            headers: { Authorization: `Bearer ${haToken}`, Accept: 'application/json' },
-        })
+        authFetch(`${base}api/sensors`, {
+            headers: { Accept: 'application/json' },
+        }, haToken)
             .then((res) => res.json())
             .then((data) => {
                 if (data.success && Array.isArray(data.sensors)) setSensorMappings(data.sensors);
@@ -1126,7 +1126,7 @@ export default function DashboardV2() {
         const timer = setTimeout(() => {
             if (cancelled) return;
             ensureSensorMappings();
-            fetch(`${base}api/entities`, { headers })
+            authFetch(`${base}api/entities`, { headers }, haToken)
                 .then((res) => res.json())
                 .then((data) => {
                     if (cancelled || !data.success || !Array.isArray(data.entities)) return;
@@ -1163,7 +1163,7 @@ export default function DashboardV2() {
         if (!adminUrl || !haToken) return;
         const url     = (adminUrl.endsWith('/') ? `${adminUrl}api/entities` : `${adminUrl}/api/entities`);
         const headers = { 'Authorization': `Bearer ${haToken}`, 'Content-Type': 'application/json' };
-        fetch(url, { headers })
+        authFetch(url, { headers }, haToken)
             .then(res => res.json())
             .then(data => {
                 if (data.success && Array.isArray(data.entities)) {
@@ -1822,7 +1822,7 @@ export default function DashboardV2() {
 
     const handleRoomPress = useCallback((room) => {
         ensureSensorMappings();
-        if (!areaVisibleForRole(room?.area_id, appRole, badgeConfig)) return;
+        if (!canEnterRoom(room?.area_id, appRole, badgeConfig)) return;
         if (activeTab === 'rooms') {
             setRoomPageBootstrap(room.area_id, room.name, {
                 picture: room.picture,
@@ -1840,8 +1840,11 @@ export default function DashboardV2() {
                 climateMappings,
                 entityVisibility,
                 haUrl: connectionConfig.url,
+                haUrlLive: connectionConfig.haUrlLive,
+                haUrlLocal: connectionConfig.haUrlLocal,
                 haToken: connectionConfig.token,
                 adminUrl: connectionConfig.adminUrl,
+                adminUrlLocal: connectionConfig.adminUrlLocal,
                 appRole,
             });
             router.push({
@@ -2171,9 +2174,10 @@ export default function DashboardV2() {
                 order: newOrder,
             }).then((result) => {
                 if (result?.config) {
-                    const next = parentIdsFromConfig(result.config);
+                    const merged = mergeIncomingBadgeConfig(null, result.config);
+                    const next = parentIdsFromConfig(merged);
                     if (next.length) setSavedRoomOrder(next);
-                    setBadgeConfig((cfg) => (cfg ? { ...cfg, ...result.config } : result.config));
+                    setBadgeConfig((cfg) => mergeIncomingBadgeConfig(cfg, result.config));
                 }
             }).finally(() => {
                 roomOrderSavingRef.current = false;
@@ -2354,6 +2358,8 @@ export default function DashboardV2() {
                     registryAreas={registryAreas}
                     registryDevices={registryDevices}
                     registryEntities={registryEntities}
+                    lightMappings={lightMappings}
+                    adminUrl={connectionConfig.adminUrl}
                     onClose={() => setDevicesToggleVisible(false)}
                     onToggle={callService}
                 />
@@ -2673,6 +2679,7 @@ export default function DashboardV2() {
                             <CamerasList
                                 frigateCameras={displayCameras}
                                 service={frigateService.current}
+                                mediaBase={`${connectionConfig.adminUrl || ''}|${connectionConfig.url || ''}|${mediaEpoch}`}
                                 onCameraPress={handleFrigateCameraPress}
                                 columns={columns}
                                 cameraSensors={badgeConfig?.camera_sensors || {}}

@@ -198,16 +198,38 @@ export function connectionConfigFromBoot(bootProf) {
     return cfg;
 }
 
-/** If `url` is on the live admin host, rewrite it to the local HTTP admin host. */
-export function rewriteUrlViaAdminFailover(url) {
+/** Rewrite a live-admin URL onto the saved local HTTP admin host. Does not mutate failover state. */
+export function localAdminUrlFor(url) {
     const live = stripSlash(_adminFailover.live || _adminFailover.active);
     const local = stripSlash(_adminFailover.local);
     const raw = String(url || '');
     if (!raw || !live || !local || live === local) return '';
     if (!allowLocalUrlFallback(live, local)) return '';
     if (!raw.startsWith(live)) return '';
-    _adminFailover.active = local;
     return raw.replace(live, local);
+}
+
+/** Rewrite a local-admin URL onto the saved live HTTPS admin host. */
+export function liveAdminUrlFor(url) {
+    const live = stripSlash(_adminFailover.live);
+    const local = stripSlash(_adminFailover.local || _adminFailover.active);
+    const raw = String(url || '');
+    if (!raw || !live || !local || live === local) return '';
+    if (!raw.startsWith(local)) return '';
+    return raw.replace(local, live);
+}
+
+export function markAdminFailoverLocal() {
+    if (_adminFailover.local) _adminFailover.active = _adminFailover.local;
+}
+
+export function markAdminFailoverLive() {
+    if (_adminFailover.live) _adminFailover.active = _adminFailover.live;
+}
+
+/** If `url` is on the live admin host, rewrite it to the local HTTP admin host. */
+export function rewriteUrlViaAdminFailover(url) {
+    return localAdminUrlFor(url);
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 4000) {
@@ -262,6 +284,34 @@ export async function pickHttpsThenLocal(liveUrl, localUrl, probe) {
         return { url: local, via: 'local' };
     }
     return live ? { url: live, via: 'live' } : local ? { url: local, via: 'local' } : null;
+}
+
+/**
+ * On the house Wi-Fi, use the saved local AppBackend and Home Assistant
+ * addresses for cameras, Frigate, and the rest of the UI. Cellular keeps
+ * the public URLs when the LAN addresses do not answer.
+ * Returns the same config object when nothing changes.
+ */
+export async function preferReachableLan(config = {}) {
+    const localAdmin = stripSlash(config.adminUrlLocal);
+    const localHa = stripSlash(config.haUrlLocal);
+    const adminNow = stripSlash(config.adminUrl);
+    const haNow = stripSlash(config.url);
+    const needAdmin = !!(localAdmin && localAdmin !== adminNow);
+    const needHa = !!(localHa && localHa !== haNow);
+    if (!needAdmin && !needHa) return config;
+
+    const [adminOk, haOk] = await Promise.all([
+        needAdmin ? probeAdminUrl(localAdmin, 3000) : Promise.resolve(false),
+        needHa ? probeHaUrl(localHa, config.token, 3000) : Promise.resolve(false),
+    ]);
+    if (!adminOk && !haOk) return config;
+
+    const next = { ...config };
+    if (adminOk) next.adminUrl = localAdmin;
+    if (haOk) next.url = localHa;
+    rememberAdminFailover(next);
+    return next;
 }
 
 export function withFailoverUrls(prev, { via, httpUrl } = {}) {

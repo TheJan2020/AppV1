@@ -1,3 +1,5 @@
+import { authFetch } from '../utils/authFetch';
+
 export class FrigateService {
     constructor(baseUrl, username, password, adminUrl, haToken, haUrl) {
         this.baseUrl = (baseUrl || '').replace(/\/$/, '');
@@ -70,9 +72,9 @@ export class FrigateService {
         try {
             if (!this.adminUrl) return null;
             const proxyUrl = this.adminUrl + '/api/frigate/config';
-            const response = await fetch(proxyUrl, {
+            const response = await authFetch(proxyUrl, {
                 method: 'GET',
-                headers: this.headers
+                headers: this.headers,
             });
 
             if (!response.ok) {
@@ -105,7 +107,7 @@ export class FrigateService {
             if (options.include_thumbnails === 0) params.append('include_thumbnails', 0);
 
             const proxyUrl = this.adminUrl + `/api/frigate/events?${params.toString()}`;
-            const response = await fetch(proxyUrl, { headers: this.headers });
+            const response = await authFetch(proxyUrl, { headers: this.headers });
             if (!response.ok) return [];
             const data = await response.json();
             return Array.isArray(data) ? data : [];
@@ -153,7 +155,7 @@ export class FrigateService {
         try {
             if (!this.adminUrl) return [];
             const proxyUrl = this.adminUrl + `/api/frigate/recordings/${cameraName}/summary`;
-            const response = await fetch(proxyUrl, { headers: this.headers });
+            const response = await authFetch(proxyUrl, { headers: this.headers });
             if (!response.ok) return [];
             return await response.json();
         } catch (e) {

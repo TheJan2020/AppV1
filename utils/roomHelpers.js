@@ -184,6 +184,7 @@ export const getRoomEntities = (
             switches: [],
             automations: [],
             scripts: [],
+            booleans: [],
             medias: [],
             musicMedias: [],
         };
@@ -297,6 +298,7 @@ export const getRoomEntities = (
     const switchEntries = potentialEntities.filter(re => re.entity_id.startsWith('switch.'));
     const automationEntries = potentialEntities.filter(re => re.entity_id.startsWith('automation.'));
     const scriptEntries = potentialEntities.filter(re => re.entity_id.startsWith('script.'));
+    const booleanEntries = potentialEntities.filter(re => re.entity_id.startsWith('input_boolean.'));
     const remoteEntries = potentialEntities.filter(re => re.entity_id.startsWith('remote.'));
     // Remotes may live on the same device but not be assigned to the room area —
     // still link them so Samsung/Apple KEY / send_command targeting works.
@@ -402,6 +404,7 @@ export const getRoomEntities = (
         switches: leftoverSwitches,
         automations: automationEntries.map(mapEntity),
         scripts: scriptEntries.map(mapEntity),
+        booleans: booleanEntries.map(mapEntity),
         medias: mediaEntries.map(mapEntity).map(media => ({
             ...media,
             linkedRemote: findLinkedRemote(media, mappedRemotes),

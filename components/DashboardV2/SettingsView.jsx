@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, memo, useSyncExternalStore } from 'react';
-import { View, Text, TouchableOpacity, Pressable, StyleSheet, ScrollView, FlatList, TextInput, Alert, ActivityIndicator, Switch } from 'react-native';
+import { View, Text, TouchableOpacity, Pressable, StyleSheet, ScrollView, FlatList, TextInput, Alert, ActivityIndicator, Switch, Platform } from 'react-native';
 import { Colors } from '../../constants/Colors';
-import { Map as MapIcon, Layers, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, User, LogOut, Brain, Check, Save, Bell, Settings, Play, Wifi, Clock, BarChart2, ScrollText, Database, Activity, Smartphone, Heart, Sparkles, Monitor, LayoutGrid, Timer, Home, Users, ShieldCheck, UserRound, Languages } from 'lucide-react-native';
+import { Map as MapIcon, Layers, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, User, LogOut, Brain, Check, Save, Bell, Settings, Play, Wifi, Clock, BarChart2, ScrollText, Database, Activity, Smartphone, Heart, Sparkles, Monitor, LayoutGrid, Timer, Home, Users, ShieldCheck, UserRound, Languages, Search } from 'lucide-react-native';
 import { haEntityDisplayName } from '../../utils/haEntityName';
 import { router } from 'expo-router';
 import { AIService } from '../../services/ai';
@@ -43,11 +43,12 @@ function NoticeChip({ label, on, onPress }) {
 }
 
 function NoticeRow({ name, detail, on, disabled, onChange }) {
+    const title = String(name || '').replace(/\s+/g, ' ').trim();
     return (
         <View style={styles.noticeRow}>
-            <View style={{ flex: 1, paddingRight: 10 }}>
-                <Text style={styles.itemName} numberOfLines={1}>{name}</Text>
-                {!!detail && <Text style={styles.itemSub} numberOfLines={1}>{detail}</Text>}
+            <View style={styles.noticeCopy}>
+                <Text style={styles.noticeName} numberOfLines={1} ellipsizeMode="tail">{title}</Text>
+                {!!detail && <Text style={styles.itemSub} numberOfLines={1} ellipsizeMode="tail">{detail}</Text>}
             </View>
             <Switch
                 value={!!on}
@@ -588,7 +589,7 @@ function SettingsView({
     const [saving, setSaving] = useState(false);
 
     useEffect(() => {
-        if (activeTab !== 'general' || !adminUrl) return undefined;
+        if (activeTab !== 'general' || !adminUrl || Platform.OS === 'android') return undefined;
         let cancelled = false;
         const loadWidgetScenes = async () => {
             setWidgetScenesLoading(true);
@@ -1233,7 +1234,7 @@ function SettingsView({
                 */}
             </View>
 
-            <View style={styles.section}>
+            {Platform.OS !== 'android' ? <View style={styles.section}>
                 <TouchableOpacity
                     style={styles.collapseHeader}
                     onPress={() => setWidgetOpen((open) => !open)}
@@ -1249,7 +1250,7 @@ function SettingsView({
                 {widgetOpen ? (
                 <View>
                 <Text style={styles.widgetHint}>
-                    Add up to 4. On the Lock Screen, add Control 1 and Control 2 as the circle. Icon and name writes the name under the icon. On the Home Screen, add Primewave Scene. It uses the same dark cards as the app: a purple icon when the light is on, and ON or OFF under the name.
+                    Add up to 4. On the Lock Screen, add Control 1 and Control 2 as the circle. On the Home Screen, add Primewave Scene. A light that is on is a blue tile. A light that is off is a dark tile. Icon and name puts the name under the icon. Icon only leaves the icon by itself.
                 </Text>
                 <View style={styles.widgetFilters}>
                     <TouchableOpacity
@@ -1287,33 +1288,35 @@ function SettingsView({
                                 const editing = iconEditor === entityId;
                                 return (
                                     <View key={entityId}>
-                                    <View style={styles.widgetRow}>
+                                    <View style={[styles.widgetRow, order === selectedIds.length - 1 && styles.widgetRowLast]}>
                                         <View style={styles.widgetRowText}>
-                                            <Text style={styles.itemName} numberOfLines={1}>{scene.name}</Text>
+                                            <Text style={styles.widgetName} numberOfLines={1}>{scene.name}</Text>
                                             <Text style={styles.itemSub} numberOfLines={1}>{widgetControlLabel(scene.entity_id)} · {iconLabel}</Text>
                                         </View>
-                                        <TouchableOpacity onPress={() => setIconEditor(editing ? '' : entityId)} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
-                                            <Text style={styles.widgetAdd}>Icon</Text>
-                                        </TouchableOpacity>
-                                        <View style={styles.widgetOrder}>
-                                            <TouchableOpacity
-                                                onPress={() => moveWidgetScene(entityId, -1)}
-                                                disabled={order === 0}
-                                                hitSlop={{ top: 10, bottom: 10, left: 8, right: 6 }}
-                                            >
-                                                <ChevronUp size={18} color={order === 0 ? 'rgba(255,255,255,0.2)' : Colors.textDim} />
+                                        <View style={styles.widgetActions}>
+                                            <TouchableOpacity onPress={() => setIconEditor(editing ? '' : entityId)} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+                                                <Text style={styles.widgetAdd}>Icon</Text>
                                             </TouchableOpacity>
-                                            <TouchableOpacity
-                                                onPress={() => moveWidgetScene(entityId, 1)}
-                                                disabled={order === selectedIds.length - 1}
-                                                hitSlop={{ top: 10, bottom: 10, left: 6, right: 8 }}
-                                            >
-                                                <ChevronDown size={18} color={order === selectedIds.length - 1 ? 'rgba(255,255,255,0.2)' : Colors.textDim} />
+                                            <View style={styles.widgetOrder}>
+                                                <TouchableOpacity
+                                                    onPress={() => moveWidgetScene(entityId, -1)}
+                                                    disabled={order === 0}
+                                                    hitSlop={{ top: 10, bottom: 10, left: 8, right: 6 }}
+                                                >
+                                                    <ChevronUp size={18} color={order === 0 ? 'rgba(255,255,255,0.2)' : Colors.textDim} />
+                                                </TouchableOpacity>
+                                                <TouchableOpacity
+                                                    onPress={() => moveWidgetScene(entityId, 1)}
+                                                    disabled={order === selectedIds.length - 1}
+                                                    hitSlop={{ top: 10, bottom: 10, left: 6, right: 8 }}
+                                                >
+                                                    <ChevronDown size={18} color={order === selectedIds.length - 1 ? 'rgba(255,255,255,0.2)' : Colors.textDim} />
+                                                </TouchableOpacity>
+                                            </View>
+                                            <TouchableOpacity onPress={() => removeWidgetControl(entityId)} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+                                                <Text style={styles.widgetRemove}>Remove</Text>
                                             </TouchableOpacity>
                                         </View>
-                                        <TouchableOpacity onPress={() => removeWidgetControl(entityId)} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
-                                            <Text style={styles.widgetRemove}>Remove</Text>
-                                        </TouchableOpacity>
                                     </View>
                                     {editing ? (
                                         <View style={styles.widgetIconGrid}>
@@ -1415,7 +1418,7 @@ function SettingsView({
                 )}
                 </View>
                 ) : null}
-            </View>
+            </View> : null}
 
             {/* Intercom settings disabled for now.
             {intercomConfigured ? (
@@ -1882,24 +1885,30 @@ function SettingsView({
                     </TouchableOpacity>
                 </View>
 
-                <TextInput
-                    value={noticeQuery}
-                    onChangeText={(value) => { setNoticeQuery(value); setNoticePage(0); }}
-                    placeholder="Search by name"
-                    placeholderTextColor="rgba(237,237,245,0.35)"
-                    style={styles.noticeSearch}
-                    autoCorrect={false}
-                    autoCapitalize="none"
-                />
+                <View style={styles.noticeSearchWrap}>
+                    <Search size={16} color="rgba(237,237,245,0.35)" />
+                    <TextInput
+                        value={noticeQuery}
+                        onChangeText={(value) => { setNoticeQuery(value); setNoticePage(0); }}
+                        placeholder="Search by name"
+                        placeholderTextColor="rgba(237,237,245,0.35)"
+                        style={styles.noticeSearch}
+                        autoCorrect={false}
+                        autoCapitalize="none"
+                    />
+                </View>
 
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.noticeChipRow} contentContainerStyle={styles.noticeChips}>
+                <View style={styles.noticeChipClip}>
+                <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={styles.noticeChipRow} contentContainerStyle={styles.noticeChips}>
                     <NoticeChip label="All rooms" on={!noticeRoom} onPress={() => { setNoticeRoom(''); setNoticePage(0); }} />
                     {rooms.map((name) => (
                         <NoticeChip key={name} label={name} on={noticeRoom === name} onPress={() => { setNoticeRoom(name); setNoticePage(0); }} />
                     ))}
                 </ScrollView>
+                </View>
 
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.noticeChipRow} contentContainerStyle={styles.noticeChips}>
+                <View style={styles.noticeChipClip}>
+                <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={styles.noticeChipRow} contentContainerStyle={styles.noticeChips}>
                     {[
                         { id: 'all', label: 'All' },
                         { id: 'on', label: 'On' },
@@ -1922,6 +1931,7 @@ function SettingsView({
                         />
                     ))}
                 </ScrollView>
+                </View>
 
                 {entitiesLoading ? (
                     <ActivityIndicator color={Colors.primary} style={{ marginVertical: 24 }} />
@@ -2008,9 +2018,11 @@ function SettingsView({
 
             <View style={styles.section}>
                 <View style={styles.accountSectionHeaderRow}>
-                    <Text style={styles.sectionHeader}>Signed-In Accounts</Text>
+                    <Text style={styles.accountSectionTitle}>Signed-In Accounts</Text>
                     {savedAccounts.length > 0 && (
-                        <Text style={styles.accountCountBadge}>{savedAccounts.length}</Text>
+                        <View style={styles.accountCountBadge}>
+                            <Text style={styles.accountCountText}>{savedAccounts.length}</Text>
+                        </View>
                     )}
                 </View>
                 <Text style={styles.accountSectionHint}>
@@ -2229,8 +2241,8 @@ const styles = StyleSheet.create({
     tabs: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: 'rgba(255,255,255,0.05)',
-        borderRadius: 12,
+        backgroundColor: 'rgba(255,255,255,0.06)',
+        borderRadius: 999,
         padding: 4,
         marginBottom: 16,
         // Keep above settings content, but below the app footer (TabBar ~10000)
@@ -2369,12 +2381,12 @@ const styles = StyleSheet.create({
     },
     tab: {
         flex: 1,
-        minHeight: 44,
-        paddingHorizontal: 4,
+        minHeight: 40,
+        paddingHorizontal: 8,
         paddingVertical: 10,
         alignItems: 'center',
         justifyContent: 'center',
-        borderRadius: 8,
+        borderRadius: 999,
     },
     tabPressed: {
         opacity: 0.7,
@@ -2383,15 +2395,15 @@ const styles = StyleSheet.create({
         backgroundColor: 'rgba(255,255,255,0.12)',
     },
     tabText: {
-        color: Colors.textDim,
+        color: 'rgba(237,237,245,0.45)',
         fontFamily: CF.semibold,
-        fontSize: 12,
+        fontSize: 14,
         textAlign: 'center',
     },
     activeTabText: {
-        color: Colors.text,
-        fontFamily: CF.bold,
-        fontSize: 12,
+        color: '#fff',
+        fontFamily: CF.semibold,
+        fontSize: 14,
     },
     content: {
         flex: 1,
@@ -2431,9 +2443,24 @@ const styles = StyleSheet.create({
     widgetRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        paddingVertical: 12,
+        paddingVertical: 14,
+        gap: 10,
         borderBottomWidth: 1,
-        borderBottomColor: 'rgba(255,255,255,0.05)',
+        borderBottomColor: 'rgba(255,255,255,0.06)',
+    },
+    widgetRowLast: {
+        borderBottomWidth: 0,
+    },
+    widgetName: {
+        color: Colors.text,
+        fontSize: 16,
+        fontFamily: CF.semibold,
+    },
+    widgetActions: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexShrink: 0,
+        gap: 14,
     },
     widgetEntity: {
         color: Colors.textDim,
@@ -2442,13 +2469,12 @@ const styles = StyleSheet.create({
     },
     widgetRowText: {
         flex: 1,
-        paddingRight: 12,
+        minWidth: 0,
     },
     widgetOrder: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 4,
-        marginRight: 8,
+        gap: 2,
     },
     widgetIconGrid: {
         flexDirection: 'row',
@@ -2567,11 +2593,11 @@ const styles = StyleSheet.create({
     },
     notifTabRow: {
         flexDirection: 'row',
-        gap: 8,
-        marginBottom: 8,
-        backgroundColor: 'rgba(255,255,255,0.04)',
-        borderRadius: 12,
-        padding: 3,
+        alignItems: 'center',
+        marginBottom: 12,
+        backgroundColor: 'rgba(255,255,255,0.05)',
+        borderRadius: 14,
+        padding: 4,
     },
     notifTabBtn: {
         flex: 1,
@@ -2579,15 +2605,15 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
         gap: 6,
-        paddingVertical: 8,
-        borderRadius: 9,
+        minHeight: 40,
+        borderRadius: 11,
     },
     notifTabBtnActive: {
         backgroundColor: Colors.primary,
     },
     notifTabText: {
-        color: Colors.textDim,
-        fontSize: 12,
+        color: 'rgba(237,237,245,0.55)',
+        fontSize: 15,
         fontFamily: CF.semibold,
     },
     notifTabTextActive: {
@@ -2605,34 +2631,43 @@ const styles = StyleSheet.create({
         borderRadius: 4,
         backgroundColor: '#ff3b30',
     },
-    noticeSearch: {
-        height: 36,
-        marginBottom: 8,
-        borderRadius: 10,
+    noticeSearchWrap: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        height: 44,
+        marginBottom: 12,
+        borderRadius: 22,
         borderWidth: 1,
-        borderColor: 'rgba(255,255,255,0.1)',
+        borderColor: 'rgba(255,255,255,0.08)',
         backgroundColor: 'rgba(255,255,255,0.05)',
+        paddingHorizontal: 14,
+        gap: 8,
+    },
+    noticeSearch: {
+        flex: 1,
+        height: 44,
         color: Colors.text,
-        paddingHorizontal: 12,
         paddingVertical: 0,
-        fontSize: 14,
+        fontSize: 15,
+    },
+    noticeChipClip: {
+        width: '100%',
+        marginBottom: 8,
     },
     noticeChipRow: {
-        height: 32,
         flexGrow: 0,
-        flexShrink: 0,
-        marginBottom: 6,
     },
     noticeChips: {
         alignItems: 'center',
-        gap: 6,
+        gap: 8,
+        paddingRight: 8,
     },
     noticeChip: {
-        height: 26,
+        height: 34,
         justifyContent: 'center',
         borderRadius: 999,
-        paddingHorizontal: 10,
-        backgroundColor: 'rgba(255,255,255,0.06)',
+        paddingHorizontal: 14,
+        backgroundColor: 'rgba(255,255,255,0.08)',
     },
     noticeChipOn: {
         backgroundColor: '#ededf5',
@@ -2659,9 +2694,19 @@ const styles = StyleSheet.create({
     noticeRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        paddingVertical: 12,
+        paddingVertical: 14,
         borderBottomWidth: 1,
-        borderBottomColor: 'rgba(255,255,255,0.05)',
+        borderBottomColor: 'rgba(255,255,255,0.06)',
+    },
+    noticeCopy: {
+        flex: 1,
+        minWidth: 0,
+        paddingRight: 12,
+    },
+    noticeName: {
+        color: Colors.text,
+        fontSize: 16,
+        fontFamily: CF.semibold,
     },
     noticePager: {
         flexDirection: 'row',
@@ -2904,17 +2949,28 @@ const styles = StyleSheet.create({
     accountSectionHeaderRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 8,
+        justifyContent: 'space-between',
+        marginBottom: 4,
+    },
+    accountSectionTitle: {
+        flex: 1,
+        color: Colors.text,
+        fontSize: 18,
+        fontWeight: 'bold',
+        marginRight: 12,
     },
     accountCountBadge: {
-        color: 'rgba(237,237,245,0.5)',
-        fontSize: 12,
-        fontFamily: CF.semibold,
+        width: 28,
+        height: 28,
+        borderRadius: 14,
+        alignItems: 'center',
+        justifyContent: 'center',
         backgroundColor: 'rgba(255,255,255,0.08)',
-        paddingHorizontal: 8,
-        paddingVertical: 2,
-        borderRadius: 10,
-        overflow: 'hidden',
+    },
+    accountCountText: {
+        color: 'rgba(237,237,245,0.7)',
+        fontSize: 13,
+        fontFamily: CF.semibold,
     },
     accountSectionHint: {
         color: 'rgba(237,237,245,0.4)',

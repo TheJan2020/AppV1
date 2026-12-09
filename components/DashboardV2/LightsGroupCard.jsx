@@ -23,6 +23,7 @@ import { SvgXml } from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
 import * as SecureStore from 'expo-secure-store';
 import { getAdminUrl } from '../../utils/storage';
+import { authFetch } from '../../utils/authFetch';
 import { Heading, RoomDeviceStatus } from '../../utils/typography';
 import LightControlModal from './LightControlModal';
 import SmoothSlider, { SMOOTH_SLIDER_THUMB as THUMB, SMOOTH_SLIDER_TRACK as TRACK } from './SmoothSlider';
@@ -33,10 +34,15 @@ import {
     getLightEffectiveCapability,
     isMasterControllerLight,
     lightSupportsBrightness,
-    lightSupportsCCT,
-    lightSupportsRGB,
 } from '../../utils/lightCapabilities';
-import { readColorTempKelvin } from '../../utils/lightServicePayload';
+import { isLightExternalSwitchEntity, presentLightWithSwitch } from '../../utils/lightExternalSwitch';
+import {
+    colorTempBoundsForLights,
+    colorTempKelvinBounds,
+    kelvinToSliderPct,
+    readColorTempKelvin,
+    sliderPctToKelvin,
+} from '../../utils/lightServicePayload';
 import { getLightMapping, getLightTypes } from '../../utils/lightMappingsClient';
 import LightTypeIcon from './LightTypeIcon';
 
@@ -172,23 +178,43 @@ function pickBorder(isOn, capability) {
     return BORDER.on;
 }
 
+/** Same white the backend aims for, so two CCT lights at one Kelvin look the same. */
+function kelvinFill(kelvin) {
+    const k = Math.max(2000, Math.min(6500, Number(kelvin) || 2000));
+    const warmth = (6500 - k) / 4500;
+    const sat = warmth * 0.55;
+    const hue = 32 / 60;
+    const c = sat;
+    const x = c * (1 - Math.abs((hue % 2) - 1));
+    const m = 1 - c;
+    const r = Math.round((c + m) * 255);
+    const g = Math.round((x + m) * 255);
+    const b = Math.round(m * 255);
+    return `rgb(${r},${g},${b})`;
+}
+
+function reportedKelvin(attrs) {
+    if (attrs.color_temp_kelvin != null) return Number(attrs.color_temp_kelvin);
+    if (attrs.color_temp != null && Number(attrs.color_temp) > 0) {
+        return Math.round(1000000 / Number(attrs.color_temp));
+    }
+    return null;
+}
+
 // Derive fill + icon-bg colour from live light state
 function resolveActiveColor(light, capability) {
     const attrs = light.stateObj?.attributes || {};
-    // RGB → use the actual reported rgb_color
-    if (capability === 'rgb' && attrs.rgb_color)
+    const mode = attrs.color_mode;
+    const kelvin = reportedKelvin(attrs);
+    // A CCT+RGB light still reports rgb_color while it is in color-temperature
+    // mode. That rgb value stays peach and made the strip look warmer than the
+    // other CCT light. Paint the Kelvin that is actually on.
+    const showingTemp = mode === 'color_temp' || mode === 'white'
+        || (capability === 'cct' && mode !== 'hs' && mode !== 'xy' && mode !== 'rgb' && mode !== 'rgbw' && mode !== 'rgbww');
+    if (showingTemp && kelvin) return kelvinFill(kelvin);
+    if (attrs.rgb_color && (capability === 'rgb' || mode === 'hs' || mode === 'xy' || mode === 'rgb' || mode === 'rgbw' || mode === 'rgbww'))
         return `rgb(${attrs.rgb_color.join(',')})`;
-    // CCT → map kelvin to a warm-cool amber/white tint
-    if (capability === 'cct') {
-        const k = attrs.color_temp_kelvin;
-        if (!k)        return '#C8860A';   // default warm amber
-        if (k < 2800)  return '#B8650A';   // deep warm
-        if (k < 3500)  return '#C8860A';   // amber  (matches Figma golden fill)
-        if (k < 4500)  return '#D4A44C';   // warm white
-        if (k < 5500)  return '#E8D5A0';   // neutral
-        return '#D6F5FF';                   // cool
-    }
-    // Dimmable / normal → purple
+    if (capability === 'cct') return kelvin ? kelvinFill(kelvin) : '#FFD000';
     return '#7B2FBE';
 }
 
@@ -221,7 +247,7 @@ function DotsRow({ lights }) {
 }
 
 // ── Convenience wrappers ──────────────────────────────────────────────────
-function BrightnessSlider({ value, onChange, onRelease, onDragStart, onDragEnd, disabled = false }) {
+function BrightnessSlider({ value, onChange, onRelease, onDragStart, onDragEnd, disabled = false, loading = false }) {
     return (
         <SmoothSlider
             value={value} max={255} minVal={1}
@@ -231,12 +257,13 @@ function BrightnessSlider({ value, onChange, onRelease, onDragStart, onDragEnd, 
             thumbColor="#3A7BD5"
             showBubble
             showPctLabel
-            disabled={disabled}
+            disabled={disabled || loading}
+            loading={loading}
         />
     );
 }
 
-function SpectrumSlider({ value, colors, thumbColor, onChange, onRelease, onDragStart, onDragEnd, compact = false }) {
+function SpectrumSlider({ value, colors, thumbColor, onChange, onRelease, onDragStart, onDragEnd, compact = false, loading = false }) {
     return (
         <View style={[styles.spectrumBlock, compact && styles.spectrumBlockTabletSplit]}>
             <SmoothSlider
@@ -252,6 +279,8 @@ function SpectrumSlider({ value, colors, thumbColor, onChange, onRelease, onDrag
                 }
                 thumbColor={thumbColor}
                 thumbBorder
+                disabled={loading}
+                loading={loading}
             />
         </View>
     );
@@ -282,12 +311,6 @@ function AdaptiveLightingPill({ active, onPress }) {
     );
 }
 
-// ── Helpers: kelvin ↔ pct (2700K–6500K) ──────────────────────────────────
-const CCT_MIN = 2700;
-const CCT_MAX = 6500;
-function kelvinToPct(k)   { return ((k - CCT_MIN) / (CCT_MAX - CCT_MIN)) * 100; }
-function pctToKelvin(pct) { return Math.round(CCT_MIN + (pct / 100) * (CCT_MAX - CCT_MIN)); }
-
 // ── Helper: hue (0–360) → rgb ─────────────────────────────────────────────
 function hueToRgb(h) {
     const s = 1, l = 0.5;
@@ -306,6 +329,153 @@ function hueToRgb(h) {
 
 const RGB_COLOR_MODES = new Set(['rgb', 'rgbw', 'rgbww', 'hs', 'xy']);
 const CCT_COLOR_MODES = new Set(['color_temp', 'white']);
+
+function lightAttrs(light) {
+    return light?.stateObj?.attributes || light?.attributes || {};
+}
+
+function hasColorTempSupport(light) {
+    const attrs = lightAttrs(light);
+    const modes = attrs.supported_color_modes || [];
+    return modes.includes('color_temp')
+        || attrs.min_color_temp_kelvin != null
+        || attrs.max_color_temp_kelvin != null
+        || attrs.min_mireds != null
+        || attrs.max_mireds != null;
+}
+
+function hasRgbModeSupport(light) {
+    const modes = lightAttrs(light).supported_color_modes || [];
+    return modes.some((m) => RGB_COLOR_MODES.has(m));
+}
+
+/** Color-temperature lights only. An RGB mapping is not a CCT light. */
+function isCctRoomLight(light, mapping) {
+    const cap = mapping?.colorCapability;
+    if (cap === 'cct') return true;
+    if (cap === 'rgb' || cap === 'dimmable' || cap === 'normal') return false;
+    return hasColorTempSupport(light);
+}
+
+/** RGB lights only. A CCT mapping is not changed by the RGB slider. */
+function isRgbRoomLight(light, mapping) {
+    const cap = mapping?.colorCapability;
+    if (cap === 'rgb') return true;
+    if (cap === 'cct' || cap === 'dimmable' || cap === 'normal') return false;
+    return hasRgbModeSupport(light);
+}
+
+const BRIGHT_REACHED = 8;
+
+function brightnessMisses(lights, expected = {}) {
+    const byId = new Map((lights || []).map((l) => [l.entity_id, l]));
+    const missed = [];
+    Object.entries(expected).forEach(([id, want]) => {
+        const live = byId.get(id);
+        if (!live || live.stateObj?.state !== 'on') return;
+        const actual = Number(live.stateObj?.attributes?.brightness);
+        if (!Number.isFinite(actual) || Math.abs(actual - want) > BRIGHT_REACHED) {
+            missed.push({
+                entity_id: id,
+                wanted: want,
+                actual: Number.isFinite(actual) ? actual : null,
+            });
+        }
+    });
+    return missed;
+}
+
+function hueDistance(a, b) {
+    const d = Math.abs(a - b) % 360;
+    return Math.min(d, 360 - d);
+}
+
+/** Kelvin the bulb can actually show. Mired limits often sit inside the advertised Kelvin range. */
+function achievableKelvinBounds(attrs) {
+    const bounds = colorTempKelvinBounds(attrs);
+    let { min, max } = bounds;
+    const maxMired = Number(attrs.max_mireds);
+    const minMired = Number(attrs.min_mireds);
+    if (maxMired > 0) min = Math.max(min, Math.round(1000000 / maxMired));
+    if (minMired > 0) max = Math.min(max, Math.round(1000000 / minMired));
+    if (min > max) return bounds;
+    return { min, max };
+}
+
+function cctMisses(lights, job) {
+    const byId = new Map((lights || []).map((l) => [l.entity_id, l]));
+    const missed = [];
+    (job?.ids || []).forEach((id) => {
+        const live = byId.get(id);
+        if (!live || live.stateObj?.state !== 'on') return;
+        const attrs = live.stateObj?.attributes || {};
+        const mode = attrs.color_mode;
+        const kelvin = readColorTempKelvin(attrs);
+        const bounds = achievableKelvinBounds(attrs);
+        const target = Math.max(bounds.min, Math.min(bounds.max, Math.round(job.kelvin)));
+        const modeOk = !mode || mode === 'color_temp' || mode === 'white';
+        const gap = kelvin == null ? Infinity : Math.abs(kelvin - target);
+        // At the warm or cool end, bulbs often stop short of the Kelvin they advertise.
+        // This room's cool end is 9009K; the bulbs themselves stop near 6500K.
+        const atEdge = target <= bounds.min + 1 || target >= bounds.max - 1;
+        const stoppedAtCoolLimit = atEdge && target >= bounds.max - 1 && kelvin >= 6200 && kelvin < target;
+        const reached = gap <= 60 || (atEdge && gap <= 150) || stoppedAtCoolLimit;
+        if (!modeOk || !reached) {
+            missed.push({ entity_id: id, wanted: target, actual: kelvin, color_mode: mode || null });
+        }
+    });
+    return missed;
+}
+
+function readReportedHue(attrs = {}) {
+    if (Array.isArray(attrs.hs_color) && typeof attrs.hs_color[0] === 'number') return attrs.hs_color[0];
+    const pct = huePctFromAttrs(attrs);
+    if (pct != null && Array.isArray(attrs.rgb_color)) return pct * 3.6;
+    const xy = attrs.xy_color;
+    if (Array.isArray(xy) && xy.length >= 2 && xy[1] > 0) {
+        const [x, y] = xy;
+        const Y = 1;
+        const X = (x * Y) / y;
+        const Z = ((1 - x - y) * Y) / y;
+        const lin = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(Math.max(c, 0), 1 / 2.4) - 0.055);
+        const r = Math.min(1, Math.max(0, lin(3.2406 * X - 1.5372 * Y - 0.4986 * Z)));
+        const g = Math.min(1, Math.max(0, lin(-0.9689 * X + 1.8758 * Y + 0.0415 * Z)));
+        const b = Math.min(1, Math.max(0, lin(0.0557 * X - 0.204 * Y + 1.057 * Z)));
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        const d = max - min;
+        if (d === 0) return 0;
+        let h;
+        if (max === r) h = ((g - b) / d) % 6;
+        else if (max === g) h = (b - r) / d + 2;
+        else h = (r - g) / d + 4;
+        return ((h * 60) + 360) % 360;
+    }
+    return null;
+}
+
+function rgbMisses(lights, job) {
+    const byId = new Map((lights || []).map((l) => [l.entity_id, l]));
+    const missed = [];
+    (job?.ids || []).forEach((id) => {
+        const live = byId.get(id);
+        if (!live || live.stateObj?.state !== 'on') return;
+        const attrs = live.stateObj?.attributes || {};
+        const mode = attrs.color_mode;
+        const hue = readReportedHue(attrs);
+        if (hue != null && hueDistance(hue, job.hue) <= 16) return;
+        // Dual bulbs often keep color_temp after a successful hs command and never
+        // publish a hue. They must not hold the spinner until the timeout.
+        if (!mode || mode === 'color_temp' || mode === 'white') return;
+        missed.push({
+            entity_id: id,
+            wanted: Math.round(((job.hue % 360) + 360) % 360),
+            actual: hue == null ? null : Math.round(hue),
+            color_mode: mode,
+        });
+    });
+    return missed;
+}
 
 function huePctFromAttrs(attrs = {}) {
     const rgb = attrs.rgb_color;
@@ -329,9 +499,9 @@ function huePctFromAttrs(attrs = {}) {
     return null;
 }
 
-function cctPctFromAttrs(attrs = {}) {
+function cctPctFromAttrs(attrs = {}, bounds) {
     const k = readColorTempKelvin(attrs);
-    return k != null ? kelvinToPct(k) : null;
+    return k != null ? kelvinToSliderPct(k, bounds) : null;
 }
 
 function ExpandedLightCard({
@@ -549,7 +719,7 @@ function ExpandedLightCard({
 
 // ── Main component ────────────────────────────────────────────────────────
 export default function LightsGroupCard({
-    lights = [], lightMappings = [], adminUrl, roomName = '',
+    lights: sourceLights = [], lightMappings = [], adminUrl, areaId = '', roomName = '',
     allEntities = [],
     adaptiveLighting = null,
     onAdaptiveToggle,
@@ -561,6 +731,12 @@ export default function LightsGroupCard({
     variant = 'default',
 }) {
     const isTabletSplit = variant === 'tabletSplit';
+    // A lamp whose power switch is off is off. Do not average it or send it color.
+    const lights = useMemo(() => (
+        (Array.isArray(sourceLights) ? sourceLights : [])
+            .filter((l) => !isLightExternalSwitchEntity(l?.entity_id, allEntities))
+            .map((l) => presentLightWithSwitch(l, allEntities))
+    ), [sourceLights, allEntities]);
     // Show master controls if the room is named "Master Controller"
     // OR if any light entity in the room has "master_controller" in its entity_id
     const isMasterController =
@@ -593,14 +769,11 @@ export default function LightsGroupCard({
     const [expanded, setExpanded] = useState(false);
     const [colorModalLight, setColorModalLight] = useState(null); // { light, colorCapability }
 
-    const adaptiveMainId = adaptiveLighting?.main?.entity_id;
-    const hasAdaptive = !!adaptiveMainId;
+    const hasAdaptive = !!(adaptiveLighting?.areaId || adaptiveLighting?.main?.entity_id);
 
     /** When adaptive is on, manual CCT/RGB sliders are hidden. */
-    const adaptiveLinked = useMemo(() => {
-        if (!adaptiveMainId) return false;
-        return entityStateOn(allEntities, adaptiveMainId);
-    }, [allEntities, adaptiveMainId]);
+    const adaptiveLinked = adaptiveLighting?.enabled === true
+        || (!!adaptiveLighting?.main?.entity_id && entityStateOn(allEntities, adaptiveLighting.main.entity_id));
 
     const { width: windowWidth } = useWindowDimensions();
     /** RoomDetailView `content` uses padding 20+20; this card uses paddingHorizontal 18+18 */
@@ -781,8 +954,14 @@ export default function LightsGroupCard({
         };
     }, [lights, allEntities, roomName]);
 
-    const hasCCT = controllableLights.some((l) => lightSupportsCCT(l, mappingFor(l)));
-    const hasRGB = controllableLights.some((l) => lightSupportsRGB(l, mappingFor(l)));
+    const hasCCT = controllableLights.some((l) => isCctRoomLight(l, mappingFor(l)));
+    const hasRgbOn = controllableLights.some((l) => {
+        if (l.stateObj?.state !== 'on' || !isRgbRoomLight(l, mappingFor(l))) return false;
+        const mode = l.stateObj?.attributes?.color_mode;
+        if (mode === 'hs' || mode === 'xy' || mode === 'rgb' || mode === 'rgbw' || mode === 'rgbww') return true;
+        // A CCT light that also lists RGB is not an RGB light while it is in white mode.
+        return !isCctRoomLight(l, mappingFor(l));
+    });
 
     /** Show brightness slider when any room light supports brightness (on or off). */
     const hasDimmableLights = controllableLights.some((l) => supportsBrightnessFor(l));
@@ -793,12 +972,8 @@ export default function LightsGroupCard({
         [savedScene, lights, isMasterController, effectiveCap],
     );
 
-    // Group CCT/RGB sliders only when a master controller exists — otherwise use per-light controls.
-    const masterMapping = masterControllerEntity ? mappingFor(masterControllerEntity) : null;
-    const showCCTSlider = !!masterControllerEntity
-        && (lightSupportsCCT(masterControllerEntity, masterMapping) || hasCCT);
-    const showRGBSlider = !!masterControllerEntity
-        && (lightSupportsRGB(masterControllerEntity, masterMapping) || hasRGB);
+    const showCCTSlider = hasCCT && !adaptiveLinked;
+    const showRGBSlider = hasRgbOn && !adaptiveLinked;
 
     // ── Last-known brightness per light ──────────────────────────────────
     // Updated whenever a light is ON and has brightness.
@@ -832,6 +1007,14 @@ export default function LightsGroupCard({
         ) / dimmableOn.length;
     };
     const [masterBrightness, setMasterBrightness] = useState(avgBrightness);
+    const [brightSync, setBrightSync] = useState(null);
+    const [cctSync, setCctSync] = useState(null);
+    const [rgbSync, setRgbSync] = useState(null);
+    const lightsRef = useRef(lights);
+    lightsRef.current = lights;
+    const holdBrightness = useRef(null);
+    const holdCct = useRef(null);
+    const holdRgb = useRef(null);
     // Only non-null while the master slider is being actively dragged
     const [activeMasterBrightness, setActiveMasterBrightness] = useState(null);
 
@@ -861,8 +1044,30 @@ export default function LightsGroupCard({
     };
 
     useEffect(() => {
+        if (brightSync || holdBrightness.current != null) return;
         if (!brightnessBlocked.current) setMasterBrightness(avgBrightness());
-    }, [lights]);
+    }, [lights, brightSync]);
+
+    useEffect(() => {
+        if (!brightSync) return undefined;
+        const pending = brightSync;
+        const timer = setTimeout(() => {
+            const missed = brightnessMisses(lightsRef.current, pending.expected);
+            if (missed.length) {
+                console.error('[Lights] brightness did not reach the slider', missed);
+            }
+            setBrightSync(null);
+        }, 20000);
+        return () => clearTimeout(timer);
+    }, [brightSync]);
+
+    useEffect(() => {
+        if (!brightSync) return;
+        if (brightnessMisses(lights, brightSync.expected).length === 0) {
+            holdBrightness.current = null;
+            setBrightSync(null);
+        }
+    }, [lights, brightSync]);
 
     // CCT / RGB slider values follow the actual room lights — not the master
     // controller entity. HA groups/helpers often propagate color to members
@@ -871,14 +1076,19 @@ export default function LightsGroupCard({
     const lastCctPct = useRef(30);
     const lastRgbPct = useRef(70);
 
+    const cctBounds = useMemo(
+        () => colorTempBoundsForLights(controllableLights.filter((l) => isCctRoomLight(l, mappingFor(l)))),
+        [controllableLights, mappingFor],
+    );
+
     const cctPctFromRoom = useCallback(() => {
-        const onLights = controllableLights.filter((l) => l.stateObj?.state === 'on');
+        const onLights = controllableLights.filter((l) => l.stateObj?.state === 'on' && isCctRoomLight(l, mappingFor(l)));
         const pcts = onLights
             .map((l) => {
                 const attrs = l.stateObj?.attributes || {};
                 const mode = attrs.color_mode;
                 if (mode && RGB_COLOR_MODES.has(mode)) return null;
-                return cctPctFromAttrs(attrs);
+                return cctPctFromAttrs(attrs, cctBounds);
             })
             .filter((p) => p != null);
         if (pcts.length) {
@@ -887,10 +1097,10 @@ export default function LightsGroupCard({
             return avg;
         }
         return lastCctPct.current;
-    }, [controllableLights]);
+    }, [controllableLights, cctBounds, mappingFor]);
 
     const rgbPctFromRoom = useCallback(() => {
-        const onLights = controllableLights.filter((l) => l.stateObj?.state === 'on');
+        const onLights = controllableLights.filter((l) => l.stateObj?.state === 'on' && isRgbRoomLight(l, mappingFor(l)));
         const pcts = onLights
             .map((l) => {
                 const attrs = l.stateObj?.attributes || {};
@@ -904,22 +1114,20 @@ export default function LightsGroupCard({
             return pcts[0];
         }
         return lastRgbPct.current;
-    }, [controllableLights]);
+    }, [controllableLights, mappingFor]);
 
     const [masterCCTPct, setMasterCCTPct] = useState(() => cctPctFromRoom());
     useEffect(() => {
-        if (cctBlocked.current) return;
+        if (cctSync || holdCct.current != null || cctBlocked.current) return;
         const live = cctPctFromRoom();
-        if (pendingCctPct.current != null && Math.abs(live - pendingCctPct.current) > 8) {
-            return;
-        }
+        if (pendingCctPct.current != null && Math.abs(live - pendingCctPct.current) > 8) return;
         pendingCctPct.current = null;
         setMasterCCTPct(live);
-    }, [lights, cctPctFromRoom]);
+    }, [lights, cctPctFromRoom, cctSync]);
 
     const [masterRGBPct, setMasterRGBPct] = useState(() => rgbPctFromRoom());
     useEffect(() => {
-        if (rgbBlocked.current) return;
+        if (rgbSync || holdRgb.current != null || rgbBlocked.current) return;
         const live = rgbPctFromRoom();
         if (pendingRgbPct.current != null) {
             const d = Math.abs(live - pendingRgbPct.current);
@@ -927,7 +1135,45 @@ export default function LightsGroupCard({
         }
         pendingRgbPct.current = null;
         setMasterRGBPct(live);
-    }, [lights, rgbPctFromRoom]);
+    }, [lights, rgbPctFromRoom, rgbSync]);
+
+    useEffect(() => {
+        if (!cctSync) return undefined;
+        const pending = cctSync;
+        const timer = setTimeout(() => {
+            const missed = cctMisses(lightsRef.current, pending);
+            if (missed.length) console.error('[Lights] color temperature did not reach the slider', missed);
+            setCctSync(null);
+        }, 20000);
+        return () => clearTimeout(timer);
+    }, [cctSync]);
+
+    useEffect(() => {
+        if (!cctSync) return;
+        if (cctMisses(lights, cctSync).length === 0) {
+            holdCct.current = null;
+            setCctSync(null);
+        }
+    }, [lights, cctSync]);
+
+    useEffect(() => {
+        if (!rgbSync) return undefined;
+        const pending = rgbSync;
+        const timer = setTimeout(() => {
+            const missed = rgbMisses(lightsRef.current, pending);
+            if (missed.length) console.error('[Lights] rgb did not reach the slider', missed);
+            setRgbSync(null);
+        }, 20000);
+        return () => clearTimeout(timer);
+    }, [rgbSync]);
+
+    useEffect(() => {
+        if (!rgbSync) return;
+        if (rgbMisses(lights, rgbSync).length === 0) {
+            holdRgb.current = null;
+            setRgbSync(null);
+        }
+    }, [lights, rgbSync]);
 
     // ── Handlers ──────────────────────────────────────────────────────────
     // Same rule as room card badge / home header: skip Master Controller only;
@@ -935,55 +1181,97 @@ export default function LightsGroupCard({
     const onLightsCount = countActiveCountableLights(lights);
     const gridLights = useMemo(() => filterCountableLights(lights), [lights]);
 
-    const handleBrightnessRelease = useCallback((rounded) => {
-        blockSync(brightnessBlocked, brightnessBlockTimer);
+    const colorTargets = useCallback((kind) => controllableLights
+        .filter((l) => {
+            if (l.stateObj?.state !== 'on' || isMasterControllerLight(l)) return false;
+            if (kind === 'rgb') return isRgbRoomLight(l, mappingFor(l));
+            return isCctRoomLight(l, mappingFor(l));
+        })
+        .map((l) => l.entity_id), [controllableLights, mappingFor]);
 
-        // Only operate on dimmable ON lights (exclude master controllers)
+    const postRoomControl = useCallback(async (body) => {
+        if (!masterControllerEntity || !areaId || !body?.entity_ids?.length) return false;
+        const base = String(adminUrl || await getAdminUrl() || '').replace(/\/$/, '');
+        if (!base) return false;
+        try {
+            const res = await authFetch(`${base}/api/room-lights`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ area_id: areaId, ...body }),
+            });
+            return !!res?.ok;
+        } catch (err) {
+            console.warn('[LightsGroupCard] room control failed:', err?.message || err);
+            return false;
+        }
+    }, [masterControllerEntity, areaId, adminUrl]);
+
+    const handleBrightnessRelease = useCallback(async (rounded) => {
+        holdBrightness.current = rounded;
+        setMasterBrightness(rounded);
+        blockSync(brightnessBlocked, brightnessBlockTimer, 20000);
+
         const dimmableLights = lights.filter(l =>
             l.stateObj.state === 'on' &&
             supportsBrightnessFor(l) &&
             !isMasterControllerLight(l)
         );
+        if (!dimmableLights.length) {
+            holdBrightness.current = null;
+            return;
+        }
 
-        if (!dimmableLights.length) return;
+        const lock = (expected) => {
+            if (Object.keys(expected).length) setBrightSync({ expected });
+        };
 
-        // Use lastKnownBrightness so we always have the most recent real value.
+        if (masterControllerEntity) {
+            const expected = {};
+            dimmableLights.forEach((l) => { expected[l.entity_id] = rounded; });
+            lock(expected);
+            const ok = await postRoomControl({
+                entity_ids: dimmableLights.map((l) => l.entity_id),
+                brightness: rounded,
+            });
+            onAdaptiveManualColor?.();
+            if (ok) return;
+            console.error('[Lights] brightness request failed', {
+                brightness: rounded,
+                entity_ids: dimmableLights.map((l) => l.entity_id),
+            });
+        }
+
         const getBrightness = (l) =>
             lastKnownBrightness.current[l.entity_id] ??
             l.stateObj?.attributes?.brightness ??
             255;
 
-        // Calculate current average brightness (0-255)
         const currentAvg = dimmableLights.reduce((s, l) => s + getBrightness(l), 0) / dimmableLights.length;
+        const sendAll = (value) => {
+            const expected = {};
+            dimmableLights.forEach((l) => {
+                expected[l.entity_id] = value;
+                onBrightnessChange?.(l.entity_id, value);
+            });
+            lock(expected);
+        };
 
-        // Hard limits: snap all to max or min directly
         if (rounded >= 255) {
-            dimmableLights.forEach(l => onBrightnessChange?.(l.entity_id, 255));
+            sendAll(255);
             return;
         }
         if (rounded <= 1) {
-            dimmableLights.forEach(l => onBrightnessChange?.(l.entity_id, 1));
+            sendAll(1);
             return;
         }
 
-        // ── Equal-delta with overflow redistribution ─────────────────────
-        // 1. Apply the same delta to every light so relative differences
-        //    are preserved (moving slider up/down feels uniform).
-        // 2. Any light that would go above 255 or below 1 is capped, and
-        //    its overflow/underflow is spread equally across the remaining
-        //    uncapped lights — repeated until nothing overflows.
-        //    This guarantees the new average equals `rounded` without
-        //    ever sending one light to an extreme while others don't move.
-
-        const perLight = (rounded - currentAvg); // same delta for everyone
-
+        const perLight = (rounded - currentAvg);
         const work = dimmableLights.map(l => ({
             entity_id: l.entity_id,
             newVal: getBrightness(l) + perLight,
             capped: false,
         }));
 
-        // Iteratively redistribute any overflow / underflow
         for (let iter = 0; iter < 20; iter++) {
             let overflow = 0;
             work.forEach(item => {
@@ -993,7 +1281,7 @@ export default function LightsGroupCard({
                     item.newVal = 255;
                     item.capped = true;
                 } else if (item.newVal < 1) {
-                    overflow += item.newVal - 1;   // negative value
+                    overflow += item.newVal - 1;
                     item.newVal = 1;
                     item.capped = true;
                 }
@@ -1005,69 +1293,69 @@ export default function LightsGroupCard({
             free.forEach(item => { item.newVal += extra; });
         }
 
-        work.forEach(item => onBrightnessChange?.(item.entity_id, Math.round(item.newVal)));
-    }, [lights, lightMappings, onBrightnessChange]);
+        const expected = {};
+        work.forEach(item => {
+            const value = Math.round(item.newVal);
+            expected[item.entity_id] = value;
+            onBrightnessChange?.(item.entity_id, value);
+        });
+        lock(expected);
+    }, [lights, onBrightnessChange, supportsBrightnessFor, masterControllerEntity, postRoomControl, onAdaptiveManualColor]);
 
-    const resolveCctTargets = useCallback(() => {
-        const mc = masterControllerEntity || lights.find((l) => isMasterControllerLight(l));
-        if (mc && lightSupportsCCT(mc, mappingFor(mc))) {
-            return [mc.entity_id];
-        }
-        if (mc) {
-            const members = controllableLights
-                .filter((l) => l.stateObj?.state === 'on' && (effectiveCap(l) === 'cct' || effectiveCap(l) === 'rgb'))
-                .map((l) => l.entity_id);
-            if (members.length) return members;
-            return [mc.entity_id];
-        }
-        return controllableLights
-            .filter((l) => l.stateObj?.state === 'on' && (effectiveCap(l) === 'cct' || effectiveCap(l) === 'rgb'))
-            .map((l) => l.entity_id);
-    }, [masterControllerEntity, lights, controllableLights, effectiveCap, mappingFor]);
+    const resolveCctTargets = useCallback(
+        () => colorTargets('cct'),
+        [colorTargets],
+    );
 
-    const resolveRgbTargets = useCallback(() => {
-        const mc = masterControllerEntity || lights.find((l) => isMasterControllerLight(l));
-        if (mc && lightSupportsRGB(mc, mappingFor(mc))) {
-            return [mc.entity_id];
-        }
-        if (mc) {
-            const members = controllableLights
-                .filter((l) => l.stateObj?.state === 'on' && effectiveCap(l) === 'rgb')
-                .map((l) => l.entity_id);
-            if (members.length) return members;
-            return [mc.entity_id];
-        }
-        return controllableLights
-            .filter((l) => l.stateObj?.state === 'on' && effectiveCap(l) === 'rgb')
-            .map((l) => l.entity_id);
-    }, [masterControllerEntity, lights, controllableLights, effectiveCap, mappingFor]);
+    const resolveRgbTargets = useCallback(
+        () => colorTargets('rgb'),
+        [colorTargets],
+    );
 
-    const handleCCTRelease = useCallback((pct) => {
-        if (adaptiveLinked) {
-            onAdaptiveManualColor?.();
-        }
-        pendingCctPct.current = pct;
+    const handleCCTRelease = useCallback(async (pct) => {
+        if (adaptiveLinked) onAdaptiveManualColor?.();
+        holdCct.current = pct;
         setMasterCCTPct(pct);
         lastCctPct.current = pct;
-        holdPendingPct(pendingCctPct, cctPendingTimer, pct);
-        blockSync(cctBlocked, cctBlockTimer, 3000);
-        const kelvin = pctToKelvin(pct);
-        resolveCctTargets().forEach((entityId) => onColorTempChange?.(entityId, kelvin));
-    }, [onColorTempChange, adaptiveLinked, onAdaptiveManualColor, resolveCctTargets]);
-
-    const handleRGBRelease = useCallback((pct) => {
-        if (adaptiveLinked) {
-            onAdaptiveManualColor?.();
+        const kelvin = sliderPctToKelvin(pct, cctBounds);
+        const targets = resolveCctTargets();
+        if (!targets.length) {
+            holdCct.current = null;
+            return;
         }
-        pendingRgbPct.current = pct;
+        setCctSync({ kelvin, ids: targets });
+        const ok = masterControllerEntity
+            ? await postRoomControl({ entity_ids: targets, color_temp_kelvin: kelvin })
+            : false;
+        if (ok) return;
+        if (masterControllerEntity) {
+            console.error('[Lights] color temperature request failed', { kelvin, entity_ids: targets });
+        }
+        targets.forEach((entityId) => onColorTempChange?.(entityId, kelvin));
+    }, [onColorTempChange, adaptiveLinked, onAdaptiveManualColor, resolveCctTargets, cctBounds, masterControllerEntity, postRoomControl]);
+
+    const handleRGBRelease = useCallback(async (pct) => {
+        if (adaptiveLinked) onAdaptiveManualColor?.();
+        holdRgb.current = pct;
         setMasterRGBPct(pct);
         lastRgbPct.current = pct;
-        holdPendingPct(pendingRgbPct, rgbPendingTimer, pct);
-        blockSync(rgbBlocked, rgbBlockTimer, 3000);
         const hue = (pct / 100) * 360;
         const rgb = hueToRgb(hue);
-        resolveRgbTargets().forEach((entityId) => onRgbChange?.(entityId, rgb));
-    }, [onRgbChange, adaptiveLinked, onAdaptiveManualColor, resolveRgbTargets]);
+        const targets = resolveRgbTargets();
+        if (!targets.length) {
+            holdRgb.current = null;
+            return;
+        }
+        setRgbSync({ hue, ids: targets });
+        const ok = masterControllerEntity
+            ? await postRoomControl({ entity_ids: targets, rgb_color: rgb })
+            : false;
+        if (ok) return;
+        if (masterControllerEntity) {
+            console.error('[Lights] rgb request failed', { hue: Math.round(hue), entity_ids: targets });
+        }
+        targets.forEach((entityId) => onRgbChange?.(entityId, rgb));
+    }, [onRgbChange, adaptiveLinked, onAdaptiveManualColor, resolveRgbTargets, masterControllerEntity, postRoomControl]);
 
     const toggle = () => {
         LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
@@ -1077,8 +1365,9 @@ export default function LightsGroupCard({
 
     // Current thumb colours for spectrum sliders
     const cctThumbColor = (() => {
-        const k = pctToKelvin(masterCCTPct);
-        if (k < 3000) return '#FF9F43';
+        const k = sliderPctToKelvin(masterCCTPct, cctBounds);
+        if (k <= 2200) return '#FFD000';
+        if (k < 3000) return '#FFB300';
         if (k < 4000) return '#FFE082';
         if (k < 5500) return '#FFF8E1';
         return '#D6F5FF';
@@ -1095,11 +1384,15 @@ export default function LightsGroupCard({
 
     const cctSpectrumSlider = (compact = false) => {
         if (adaptiveLinked) return null;
+        const kelvin = sliderPctToKelvin(masterCCTPct, cctBounds);
         return (
+            <View style={[styles.spectrumBlock, compact && styles.spectrumBlockTabletSplit]}>
+            <Text style={styles.cctKelvinLabel}>{kelvin}K</Text>
             <SpectrumSlider
                 value={masterCCTPct}
-                colors={['#FF9F43', '#FFE082', '#FFF8E1', '#D6F5FF', '#A8CFFF']}
+                colors={['#FFD000', '#FFE082', '#FFF8E1', '#D6F5FF', '#A8CFFF']}
                 thumbColor={cctThumbColor}
+                loading={!!cctSync}
                 onChange={setMasterCCTPct}
                 onDragStart={() => {
                     blockSync(cctBlocked, cctBlockTimer);
@@ -1109,6 +1402,7 @@ export default function LightsGroupCard({
                 onRelease={handleCCTRelease}
                 compact={compact}
             />
+            </View>
         );
     };
 
@@ -1233,6 +1527,7 @@ export default function LightsGroupCard({
                 <View style={[styles.spectrumBlock, isTabletSplit && styles.spectrumBlockTabletSplit]}>
                     <BrightnessSlider
                         value={masterBrightness}
+                        loading={!!brightSync}
                         onChange={setMasterBrightness}
                         onDragStart={() => {
                             blockSync(brightnessBlocked, brightnessBlockTimer);
@@ -1266,7 +1561,7 @@ export default function LightsGroupCard({
 
             {showCCTSlider && cctSpectrumSlider(isTabletSplit)}
 
-            {showRGBSlider && !adaptiveLinked && (
+            {showRGBSlider && (
                 <SpectrumSlider
                     value={masterRGBPct}
                     colors={[
@@ -1275,6 +1570,7 @@ export default function LightsGroupCard({
                         '#8000FF', '#FF0080', '#FF0000',
                     ]}
                     thumbColor={rgbThumbColor}
+                    loading={!!rgbSync}
                     onChange={setMasterRGBPct}
                     onDragStart={() => {
                         blockSync(rgbBlocked, rgbBlockTimer);
@@ -1426,6 +1722,13 @@ const styles = StyleSheet.create({
     spectrumBlock: {
         flexDirection: 'column',
         marginBottom: 12,
+    },
+    cctKelvinLabel: {
+        alignSelf: 'flex-end',
+        color: 'rgba(255,255,255,0.85)',
+        fontSize: 13,
+        fontWeight: '600',
+        marginBottom: 4,
     },
     spectrumBlockTabletSplit: {
         marginBottom: 6,

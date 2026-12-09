@@ -22,9 +22,55 @@ function kelvinToMired(kelvin) {
     return Math.round(1000000 / kelvin);
 }
 
+/** Warmest and coolest Kelvin this light reports. Warm = low K (yellow). */
+export function colorTempKelvinBounds(attrs = {}) {
+    let min = Number(attrs.min_color_temp_kelvin);
+    let max = Number(attrs.max_color_temp_kelvin);
+    const maxMired = Number(attrs.max_mireds);
+    const minMired = Number(attrs.min_mireds);
+    if (!Number.isFinite(min) && maxMired > 0) min = Math.round(1000000 / maxMired);
+    if (!Number.isFinite(max) && minMired > 0) max = Math.round(1000000 / minMired);
+    if (!Number.isFinite(min)) min = 2000;
+    if (!Number.isFinite(max)) max = 6500;
+    if (min > max) {
+        const swap = min;
+        min = max;
+        max = swap;
+    }
+    return { min, max };
+}
+
+export function colorTempBoundsForLights(lights = []) {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const light of lights) {
+        const attrs = light?.stateObj?.attributes || light?.attributes || {};
+        const reportsRange = attrs.min_color_temp_kelvin != null
+            || attrs.max_color_temp_kelvin != null
+            || attrs.min_mireds != null
+            || attrs.max_mireds != null;
+        if (!reportsRange) continue;
+        const bounds = colorTempKelvinBounds(attrs);
+        min = Math.min(min, bounds.min);
+        max = Math.max(max, bounds.max);
+    }
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return { min: 2000, max: 6500 };
+    return { min, max };
+}
+
+export function kelvinToSliderPct(kelvin, bounds) {
+    const span = bounds.max - bounds.min;
+    if (span <= 0) return 0;
+    return Math.max(0, Math.min(100, ((kelvin - bounds.min) / span) * 100));
+}
+
+export function sliderPctToKelvin(pct, bounds) {
+    const p = Math.max(0, Math.min(100, pct));
+    return Math.round(bounds.min + (p / 100) * (bounds.max - bounds.min));
+}
+
 function clampKelvin(kelvin, attrs) {
-    const min = attrs.min_color_temp_kelvin ?? 2000;
-    const max = attrs.max_color_temp_kelvin ?? 6500;
+    const { min, max } = colorTempKelvinBounds(attrs);
     return Math.max(min, Math.min(max, Math.round(kelvin)));
 }
 

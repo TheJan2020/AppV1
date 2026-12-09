@@ -4,7 +4,7 @@
  * Live % uses a tiny isolated child — no parent re-renders during pan.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
     useSharedValue,
@@ -54,6 +54,7 @@ export default function SmoothSlider({
     showBubble = false,
     showPctLabel = false,
     disabled = false,
+    loading = false,
     thumbSize = THUMB,
     sliderHeight = SLIDER_H,
 }) {
@@ -71,19 +72,22 @@ export default function SmoothSlider({
     const onReleaseRef = useRef(onRelease);
     const onDragStartRef = useRef(onDragStart);
     const onDragEndRef = useRef(onDragEnd);
-    const disabledRef = useSharedValue(disabled ? 1 : 0);
+    const disabledRef = useSharedValue(disabled || loading ? 1 : 0);
 
     onChangeRef.current = onChange;
     onReleaseRef.current = onRelease;
     onDragStartRef.current = onDragStart;
     onDragEndRef.current = onDragEnd;
-    disabledRef.value = disabled ? 1 : 0;
+
+    useEffect(() => {
+        disabledRef.value = disabled || loading ? 1 : 0;
+    }, [disabled, loading, disabledRef]);
 
     useEffect(() => {
         if (!isDraggingRef.current) {
             raw.value = value;
         }
-    }, [value]);
+    }, [value, raw]);
 
     const beginDrag = () => {
         isDraggingRef.current = true;
@@ -104,7 +108,7 @@ export default function SmoothSlider({
     };
 
     const pan = Gesture.Pan()
-        .enabled(!disabled)
+        .enabled(!disabled && !loading)
         .manualActivation(true)
         .activeOffsetX([-2, 2])
         .failOffsetY([-14, 14])
@@ -254,11 +258,17 @@ export default function SmoothSlider({
                                 height: thumbSize,
                                 borderRadius: thumbSize / 2,
                                 backgroundColor: thumbColor,
-                                borderWidth: thumbBorder && !disabled ? 2.5 : 0,
-                                borderColor: thumbBorder && !disabled ? 'rgba(255,255,255,0.9)' : 'transparent',
+                                borderWidth: thumbBorder && !disabled && !loading ? 2.5 : 0,
+                                borderColor: thumbBorder && !disabled && !loading ? 'rgba(255,255,255,0.9)' : 'transparent',
+                                alignItems: 'center',
+                                justifyContent: 'center',
                             },
-                            disabled && styles.thumbDisabled,
-                        ]} />
+                            (disabled || loading) && styles.thumbDisabled,
+                        ]}>
+                            {loading ? (
+                                <ActivityIndicator size="small" color="#ffffff" />
+                            ) : null}
+                        </View>
                     </Animated.View>
                 </Animated.View>
             </GestureDetector>

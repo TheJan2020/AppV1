@@ -81,7 +81,7 @@ const CameraCard = ({ cam, frigateService, onPress, sensorIds = [], entityMap = 
     useEffect(() => {
         setStreamError(false);
         setUseFrigateFallback(false);
-    }, [cam?.id, cam?.entity_id, cam?.name]);
+    }, [cam?.id, cam?.entity_id, cam?.name, streamUrl]);
 
     return (
         <TouchableOpacity

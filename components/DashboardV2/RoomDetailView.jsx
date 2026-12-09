@@ -1,7 +1,8 @@
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ImageBackground, Image, I18nManager } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { BlurView } from 'expo-blur';
-import { X, Fan, ChevronLeft, Droplets, Thermometer, DoorOpen, DoorClosed, Lock, LockOpen, Power, Play, Zap, ChevronDown, ChevronUp, Monitor, Edit2 } from 'lucide-react-native';
+import { X, Fan, ChevronLeft, Droplets, Thermometer, DoorOpen, DoorClosed, Lock, LockOpen, Power, Play, Monitor, Edit2 } from 'lucide-react-native';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { Colors } from '../../constants/Colors';
 import { CF, Heading } from '../../utils/typography';
@@ -18,6 +19,7 @@ import ClimateGroupCard from './ClimateGroupCard';
 import HaSystemBanner from './HaSystemBanner';
 import RoomAreasNavBar from './RoomAreasNavBar';
 import { isBadEntityState } from '../../utils/haEntityHealth';
+import { automationToggleRows } from '../../utils/automationGroups';
 import CoverCard from './CoverCard';
 import MediaCard from './MediaCard';
 import MusicMediaCard from './MusicMediaCard';
@@ -30,10 +32,10 @@ import CoversGroupCard from './CoversGroupCard';
 import RoomGroupIconButton, { ROOM_GROUP_ICON_GLYPH_SIZE } from './RoomGroupIconButton';
 import { LockPill } from './HomeAccess';
 import useDeviceType from '../../hooks/useDeviceType';
-import { lightSupportsBrightness } from '../../utils/lightCapabilities';
-import { findAdaptiveLightingForRoom, isAdaptiveLightingMainEntity } from '../../utils/adaptiveLighting';
+import { isMasterControllerLight, lightSupportsBrightness, lightSupportsCCT, lightSupportsRGB } from '../../utils/lightCapabilities';
+import { isAdaptiveLightingMainEntity } from '../../utils/adaptiveLighting';
 import { buildLightColorTempPayload, buildLightRgbPayload } from '../../utils/lightServicePayload';
-import { commandLightWithSwitch } from '../../utils/lightExternalSwitch';
+import { commandLightWithSwitch, isLightExternalSwitchEntity, isLightSwitchOff } from '../../utils/lightExternalSwitch';
 import { windowsForRoom } from '../../utils/coverWindows';
 import { filterCamerasForRole } from '../../services/appRole';
 import { getLightMapping } from '../../utils/lightMappingsClient';
@@ -199,7 +201,8 @@ function LightCard({ light, onToggle, onBrightnessChange, onLongPress, needsChan
         if (attrs.rgb_color) return `rgb(${attrs.rgb_color.join(',')})`;
         if (attrs.color_mode === 'color_temp' && attrs.color_temp_kelvin) {
             const k = attrs.color_temp_kelvin;
-            if (k < 3000) return '#ffb74d';
+            if (k <= 2200) return '#FFD000';
+            if (k < 3000) return '#FFC107';
             if (k < 4500) return '#ffcc80';
             if (k < 6000) return '#ffffff';
             return '#e0f7fa';
@@ -354,6 +357,7 @@ export default function RoomDetailView({
     switches = [],
     automations = [],
     scripts = [],
+    booleans = [],
     onToggle,
     onClose,
     isModal = false,
@@ -377,6 +381,7 @@ export default function RoomDetailView({
     onSelectArea,
     appRole = null,
     onCameraPress,
+    badgeConfig = null,
 }) {
     const { isTablet } = useDeviceType();
     const isTabletModal = isModal && isTablet;
@@ -390,6 +395,15 @@ export default function RoomDetailView({
     const [roomShowPreferences, setRoomShowPreferences] = useState(null);
 
     const sceneAreaId = activeAreaKey || room?.area_id;
+    const automationRows = useMemo(
+        () => automationToggleRows({
+            badgeConfig,
+            areaId: sceneAreaId,
+            areaAutomations: automations,
+            allEntities,
+        }),
+        [badgeConfig, sceneAreaId, automations, allEntities],
+    );
 
     useEffect(() => {
         if (!sceneAreaId) return;
@@ -401,11 +415,15 @@ export default function RoomDetailView({
 
     useEffect(() => {
         if (!adminUrl || !sceneAreaId) return;
+        let cancelled = false;
+        setRoomScenesConfigured(false);
+        setAllowedRoomSceneIds([]);
 
         const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
         authFetch(`${base}api/room-scenes?area_id=${encodeURIComponent(sceneAreaId)}`)
             .then((res) => res.json())
             .then((data) => {
+                if (cancelled) return;
                 if (data?.configured) {
                     setRoomScenesConfigured(true);
                     setAllowedRoomSceneIds(
@@ -417,11 +435,38 @@ export default function RoomDetailView({
                 }
             })
             .catch((e) => console.warn('[RoomDetailView] room-scenes fetch failed:', e));
+        return () => { cancelled = true; };
     }, [adminUrl, sceneAreaId]);
 
     const effectiveShowPreferences = roomShowPreferences !== null
         ? roomShowPreferences
         : showPreferenceButton;
+
+    const findMovieMode = (list) => {
+        if (!Array.isArray(list) || list.length === 0) return null;
+        return list.find((item) => {
+            const id = String(item?.entity_id || '').toLowerCase();
+            const attrs = item?.stateObj?.attributes || item?.attributes || {};
+            const name = String(attrs.friendly_name || '').toLowerCase();
+            const isToggleable = id.startsWith('switch.') || id.startsWith('input_boolean.');
+            const hasMovieKeyword = id.includes('movie') || id.includes('cinema')
+                || name.includes('movie') || name.includes('cinema');
+            return isToggleable && hasMovieKeyword;
+        }) || null;
+    };
+
+    const movieModeEntity = useMemo(() => {
+        const inThisArea = findMovieMode([...switches, ...scripts, ...booleans]);
+        if (!inThisArea) return null;
+        return inThisArea.stateObj
+            ? { ...inThisArea.stateObj, entity_id: inThisArea.entity_id }
+            : inThisArea;
+    }, [switches, scripts, booleans]);
+
+    const hasAreaScenes = roomScenesConfigured
+        ? allowedRoomSceneIds.length > 0
+        : scripts.length > 0;
+    const showScenesSection = hasAreaScenes || !!movieModeEntity;
 
     const displayScripts = useMemo(() => {
         // Reserve slots: 1 for preferences button (if shown), 1 for Movie Mode (if exists)
@@ -436,27 +481,9 @@ export default function RoomDetailView({
             const allowed = new Set(allowedRoomSceneIds);
             list = scripts.filter((s) => allowed.has(s.entity_id));
         }
-        return list.slice(0, maxSceneSlots);
+        return list.slice(0, Math.max(0, maxSceneSlots));
     }, [scripts, roomScenesConfigured, allowedRoomSceneIds, effectiveShowPreferences, movieModeEntity]);
-
-    const showScenesSection =
-        scripts.length > 0 || effectiveShowPreferences || roomScenesConfigured || !!movieModeEntity;
-
-    // Dynamically find Movie Mode entity from allEntities
-    // Matches: switch.*movie*, input_boolean.*movie*, switch.*cinema*, input_boolean.*cinema*
-    const movieModeEntity = useMemo(() => {
-        if (!allEntities || allEntities.length === 0) return null;
-        return allEntities.find(e => {
-            const id = (e.entity_id || '').toLowerCase();
-            const name = (e.attributes?.friendly_name || '').toLowerCase();
-            const isToggleable = id.startsWith('switch.') || id.startsWith('input_boolean.');
-            const hasMovieKeyword = id.includes('movie') || id.includes('cinema') ||
-                name.includes('movie') || name.includes('cinema');
-            return isToggleable && hasMovieKeyword;
-        }) || null;
-    }, [allEntities]);
     const [preferences, setPreferences] = useState([]);
-    const [showAutomations, setShowAutomations] = useState(false);
     const [sourceOverlay, setSourceOverlay] = useState(null);
     const [volumeOverlay, setVolumeOverlay] = useState(null);
     const { scrollEnabled, onSliderDragStart, onSliderDragEnd } = useParentScrollLock();
@@ -578,29 +605,103 @@ export default function RoomDetailView({
         controlLight('turn_on', buildLightRgbPayload(entityId, entity, rgb));
     };
 
-    const adaptiveLighting = useMemo(() => {
-        const lightIds = actualLightEntities.map((l) => l.entity_id);
-        return findAdaptiveLightingForRoom(allEntities, lightIds, room?.name, sceneAreaId, switches);
-    }, [allEntities, actualLightEntities, room?.name, sceneAreaId, switches]);
+    const roomSupportsAdaptive = useMemo(() => actualLightEntities.some((light) => {
+        const mapping = getLightMapping(light.entity_id, lightMappings, undefined, light.displayName || light.name);
+        return lightSupportsCCT(light, mapping) || lightSupportsRGB(light, mapping);
+    }), [actualLightEntities, lightMappings]);
+
+    const [adaptiveEnabled, setAdaptiveEnabled] = useState(false);
+
+    useEffect(() => {
+        if (!adminUrl || !sceneAreaId || !roomSupportsAdaptive) return undefined;
+        let cancelled = false;
+        const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
+        authFetch(`${base}api/adaptive-lighting?area_id=${encodeURIComponent(sceneAreaId)}`)
+            .then((res) => res.json())
+            .then((data) => {
+                if (!cancelled) setAdaptiveEnabled(!!data?.enabled);
+            })
+            .catch(() => {});
+        return () => { cancelled = true; };
+    }, [adminUrl, sceneAreaId, roomSupportsAdaptive]);
+
+    const adaptiveLighting = roomSupportsAdaptive && sceneAreaId
+        ? { areaId: sceneAreaId, enabled: adaptiveEnabled }
+        : null;
+
+    const applyAdaptiveColor = useCallback((kelvin, brightness) => {
+        const level = Number.isFinite(brightness) ? Math.max(1, Math.min(255, Math.round(brightness))) : null;
+        actualLightEntities.forEach((light) => {
+            if ((light.stateObj?.state ?? light.state) !== 'on') return;
+            if (isMasterControllerLight(light)) return;
+            if (isLightExternalSwitchEntity(light.entity_id, allEntities)) return;
+            if (isLightSwitchOff(light, allEntities)) return;
+            const mapping = getLightMapping(light.entity_id, lightMappings, undefined, light.displayName || light.name);
+            const attrs = light.stateObj?.attributes || {};
+            const modes = attrs.supported_color_modes || [];
+            const cct = mapping?.colorCapability === 'cct'
+                || (mapping?.colorCapability !== 'rgb' && (modes.includes('color_temp') || attrs.min_color_temp_kelvin != null || attrs.max_color_temp_kelvin != null));
+            const rgbOnly = !cct && (mapping?.colorCapability === 'rgb' || modes.some((m) => ['rgb', 'rgbw', 'rgbww', 'hs', 'xy'].includes(m)));
+            if (cct) {
+                const payload = buildLightColorTempPayload(light.entity_id, light, kelvin);
+                if (level != null) payload.brightness = level;
+                controlLight('turn_on', payload);
+                return;
+            }
+            if (rgbOnly) {
+                const warmth = Math.max(0, Math.min(1, (6500 - kelvin) / 4500));
+                const sat = warmth * 0.55;
+                const hue = 32 / 60;
+                const c = sat;
+                const x = c * (1 - Math.abs((hue % 2) - 1));
+                const m = 1 - c;
+                const rgb = [
+                    Math.round((c + m) * 255),
+                    Math.round((x + m) * 255),
+                    Math.round(m * 255),
+                ];
+                const payload = buildLightRgbPayload(light.entity_id, light, rgb);
+                if (level != null) payload.brightness = level;
+                controlLight('turn_on', payload);
+                return;
+            }
+            if (level != null) controlLight('turn_on', { entity_id: light.entity_id, brightness: level });
+        });
+    }, [actualLightEntities, allEntities, lightMappings, controlLight]);
+
+    const setAdaptive = useCallback(async (enabled) => {
+        if (!adminUrl || !sceneAreaId) return;
+        setAdaptiveEnabled(enabled);
+        const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
+        try {
+            const res = await authFetch(`${base}api/adaptive-lighting`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ area_id: sceneAreaId, enabled }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.ok === false) {
+                setAdaptiveEnabled(!enabled);
+                return;
+            }
+            if (enabled && Number.isFinite(Number(data.kelvin))) {
+                applyAdaptiveColor(Number(data.kelvin), Number(data.brightness));
+            }
+        } catch {
+            setAdaptiveEnabled(!enabled);
+        }
+    }, [adminUrl, sceneAreaId, applyAdaptiveColor]);
 
     const handleAdaptiveToggle = useCallback(() => {
-        const entityId = adaptiveLighting?.main?.entity_id;
-        if (!entityId || !canControlHa) return;
+        if (!canControlHa || !adaptiveLighting) return;
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        // Explicit turn_on/turn_off — see light toggle comment above.
-        const current = allEntities.find((e) => e.entity_id === entityId);
-        const isOn = current?.state === 'on';
-        guardedToggle('switch', isOn ? 'turn_off' : 'turn_on', { entity_id: entityId });
-    }, [adaptiveLighting, canControlHa, allEntities]);
+        setAdaptive(!adaptiveEnabled);
+    }, [adaptiveLighting, adaptiveEnabled, canControlHa, setAdaptive]);
 
     const handleAdaptiveManualColor = useCallback(() => {
-        const entityId = adaptiveLighting?.main?.entity_id;
-        if (!entityId || !canControlHa) return;
-        const current = allEntities.find((e) => e.entity_id === entityId);
-        if (current?.state === 'on') {
-            guardedToggle('switch', 'turn_off', { entity_id: entityId });
-        }
-    }, [adaptiveLighting, allEntities, canControlHa]);
+        if (!adaptiveEnabled) return;
+        setAdaptive(false);
+    }, [adaptiveEnabled, setAdaptive]);
 
     const visibleSwitches = useMemo(
         () => switches.filter((sw) => {
@@ -690,7 +791,7 @@ export default function RoomDetailView({
         || visibleRoomCameras.length > 0
         || lockEntities.length > 0
         || doorSensors.length > 0
-        || automations.length > 0
+        || automationRows.length > 0
         || displayScripts.length > 0
         || !!movieModeEntity;
 
@@ -703,6 +804,7 @@ export default function RoomDetailView({
                         lights={actualLightEntities}
                         lightMappings={lightMappings}
                         adminUrl={adminUrl}
+                        areaId={sceneAreaId}
                         roomName={room.name}
                         allEntities={allEntities}
                         adaptiveLighting={adaptiveLighting}
@@ -1009,6 +1111,33 @@ export default function RoomDetailView({
                 >
                     <HaSystemBanner banner={systemHealthBanner} />
 
+                    {automationRows.map((row) => {
+                        const automationsOn = row.members.every((auto) => auto.stateObj?.state === 'on');
+                        return (
+                            <View key={row.key} style={[styles.automationItem, automationsOn && styles.automationItemOn]}>
+                                <View style={styles.automationInfo}>
+                                    <MaterialCommunityIcons name="robot" size={22} color="#8947ca" />
+                                    <Text style={styles.automationName} numberOfLines={1}>{row.label}</Text>
+                                </View>
+                                <TouchableOpacity
+                                    style={[styles.automationSwitch, automationsOn && styles.automationSwitchOn]}
+                                    disabled={!canControlHa}
+                                    onPress={() => {
+                                        if (!canControlHa) return;
+                                        Haptics.selectionAsync();
+                                        const service = automationsOn ? 'turn_off' : 'turn_on';
+                                        row.members.forEach((auto) => {
+                                            const isOn = auto.stateObj?.state === 'on';
+                                            if ((service === 'turn_on' && isOn) || (service === 'turn_off' && !isOn)) return;
+                                            guardedToggle('automation', service, { entity_id: auto.entity_id });
+                                        });
+                                    }}
+                                >
+                                    <View style={[styles.automationSwitchThumb, automationsOn && styles.automationSwitchThumbOn]} />
+                                </TouchableOpacity>
+                            </View>
+                        );
+                    })}
                     {!hasAnyRoomDevices && (
                         <View style={styles.emptyState}>
                             <Text style={styles.emptyText}>No devices in this room.</Text>
@@ -1437,52 +1566,6 @@ export default function RoomDetailView({
                         </View>
                     )}
                     */}
-
-                    {/* ── 11. Automations — at the end ── */}
-                    {automations.length > 0 && (
-                        <View style={styles.automationSection}>
-                            <View style={styles.divider} />
-                            <TouchableOpacity
-                                style={styles.automationToggleBtn}
-                                onPress={() => {
-                                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                                    setShowAutomations(prev => !prev);
-                                }}
-                            >
-                                <Zap size={18} color="#8947ca" />
-                                <Text style={styles.automationToggleBtnText}>Automations ({automations.length})</Text>
-                                {showAutomations
-                                    ? <ChevronUp size={18} color={Colors.textDim} />
-                                    : <ChevronDown size={18} color={Colors.textDim} />
-                                }
-                            </TouchableOpacity>
-
-                            {showAutomations && (
-                                <View style={styles.automationList}>
-                                    {automations.map(auto => {
-                                        const isOn = auto.stateObj.state === 'on';
-                                        return (
-                                            <View key={auto.entity_id} style={styles.automationItem}>
-                                                <View style={styles.automationInfo}>
-                                                    <Zap size={16} color={isOn ? '#8947ca' : Colors.textDim} />
-                                                    <Text style={styles.automationName} numberOfLines={1}>{auto.displayName}</Text>
-                                                </View>
-                                                <TouchableOpacity
-                                                    style={[styles.automationSwitch, isOn && styles.automationSwitchOn]}
-                                                    onPress={() => {
-                                                        Haptics.selectionAsync();
-                                                        if (onToggle) onToggle('automation', isOn ? 'turn_off' : 'turn_on', { entity_id: auto.entity_id });
-                                                    }}
-                                                >
-                                                    <View style={[styles.automationSwitchThumb, isOn && styles.automationSwitchThumbOn]} />
-                                                </TouchableOpacity>
-                                            </View>
-                                        );
-                                    })}
-                                </View>
-                            )}
-                        </View>
-                    )}
 
                     <View style={{ height: 40 }} />
                 </ScrollView>
@@ -2000,39 +2083,21 @@ const styles = StyleSheet.create({
     lockPillCellFull: {
         width: '100%',
     },
-    // ── Automations ──
-    automationSection: {
-        marginBottom: 8,
-    },
-    automationToggleBtn: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-        backgroundColor: 'rgba(137, 71, 202, 0.1)',
-        paddingHorizontal: 16,
-        paddingVertical: 12,
-        borderRadius: 16,
-        borderWidth: 1,
-        borderColor: 'rgba(137, 71, 202, 0.2)',
-    },
-    automationToggleBtnText: {
-        color: '#fff',
-        fontSize: 15,
-        fontWeight: '600',
-        flex: 1,
-    },
-    automationList: {
-        marginTop: 10,
-        gap: 8,
-    },
     automationItem: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        backgroundColor: 'rgba(255,255,255,0.05)',
+        backgroundColor: '#12132a',
+        borderWidth: 1,
+        borderColor: '#212136',
         paddingHorizontal: 16,
-        paddingVertical: 12,
-        borderRadius: 14,
+        height: 62,
+        borderRadius: 48,
+        marginBottom: 12,
+    },
+    automationItemOn: {
+        borderWidth: 0,
+        borderColor: 'transparent',
     },
     automationInfo: {
         flexDirection: 'row',
@@ -2042,27 +2107,31 @@ const styles = StyleSheet.create({
         marginRight: 12,
     },
     automationName: {
-        color: '#fff',
-        fontSize: 14,
-        fontWeight: '500',
+        color: '#ededf5',
+        fontSize: 13,
+        fontFamily: CF.medium,
+        letterSpacing: 0.1,
         flex: 1,
     },
     automationSwitch: {
-        width: 44,
-        height: 26,
-        borderRadius: 13,
-        backgroundColor: 'rgba(255,255,255,0.15)',
+        width: 46,
+        height: 28,
+        borderRadius: 14,
+        backgroundColor: '#212136',
+        borderWidth: 1,
+        borderColor: '#2c2c48',
         justifyContent: 'center',
         paddingHorizontal: 2,
     },
     automationSwitchOn: {
         backgroundColor: '#8947ca',
+        borderWidth: 0,
     },
     automationSwitchThumb: {
         width: 22,
         height: 22,
         borderRadius: 11,
-        backgroundColor: '#888',
+        backgroundColor: '#8b90aa',
     },
     automationSwitchThumbOn: {
         backgroundColor: '#fff',

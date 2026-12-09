@@ -1,5 +1,6 @@
 import { Alert } from 'react-native';
-import { buildExplicitParentMap } from '../utils/roomAreas';
+import { areasChosenInAdmin, buildExplicitParentMap } from '../utils/roomAreas';
+import { authFetch } from '../utils/authFetch';
 
 const DEFAULT_SCREENS = ['home', 'cctv', 'rooms', 'butler', 'settings', 'tablet'];
 
@@ -41,22 +42,23 @@ export async function fetchAppRole({ adminUrl, token, userId, username }) {
             userId: String(userId || ''),
             username: String(username || ''),
         });
-        const res = await fetch(`${base}/api/app-role?${qs}`, {
+        const res = await authFetch(`${base}/api/app-role?${qs}`, {
             headers: {
                 Accept: 'application/json',
-                Authorization: token ? `Bearer ${token}` : '',
             },
+            timeoutMs: 8000,
             signal: controller?.signal,
-        });
+        }, token);
         const data = await res.json().catch(() => null);
         if (res.ok && data && !data.pending && data.roleId !== 'pending' && (data.roleId || Array.isArray(data.screens))) {
+            const roleId = data.roleId || 'guest';
             const role = {
-                roleId: data.roleId || 'admin',
-                roleName: data.roleName || 'Admin',
+                roleId,
+                roleName: data.roleName || (roleId === 'guest' ? 'Guest' : roleId),
                 screens: Array.isArray(data.screens) && data.screens.length
                     ? data.screens
                     : ['home'],
-                allCameras: data.allCameras !== false,
+                allCameras: roleId === 'guest' ? data.allCameras === true : data.allCameras !== false,
                 cameras: Array.isArray(data.cameras) ? data.cameras : [],
                 allRooms: data.allRooms !== false,
                 rooms: Array.isArray(data.rooms) ? data.rooms : [],
@@ -224,13 +226,13 @@ export async function fetchRoleCameras({ adminUrl, token, userId, username }) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
     try {
-        const res = await fetch(`${base}/api/cameras?${qs}`, {
+        const res = await authFetch(`${base}/api/cameras?${qs}`, {
             headers: {
                 Accept: 'application/json',
-                ...(token ? { Authorization: `Bearer ${token}` } : {}),
             },
+            timeoutMs: 8000,
             signal: controller?.signal,
-        });
+        }, token);
         if (!res.ok) throw new Error(`cameras ${res.status}`);
         const data = await res.json();
         return {
@@ -376,10 +378,18 @@ export function camerasForRoleDisplay(frigateCameras, haCameras, role, dashboard
 
 function activeAreaIds(badgeConfig) {
     return new Set(
-        (Array.isArray(badgeConfig?.selected_areas) ? badgeConfig.selected_areas : [])
-            .map((a) => a?.area_id)
-            .filter(Boolean),
+        areasChosenInAdmin(badgeConfig).map((a) => a?.area_id).filter(Boolean),
     );
+}
+
+/**
+ * Room cards stay visible while the role request is in flight.
+ * Taps must follow that, or the modal and the room page both ignore the press.
+ */
+export function canEnterRoom(areaId, role, badgeConfig) {
+    if (!areaId) return false;
+    if (!role || role.roleId === 'pending') return true;
+    return areaVisibleForRole(areaId, role, badgeConfig);
 }
 
 export function areaAllowedForRole(areaId, role, badgeConfig) {

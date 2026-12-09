@@ -62,6 +62,15 @@ export function isLightExternalSwitchEntity(entityId, indexOrEntities) {
     return asIndex(indexOrEntities).ids.has(lampId);
 }
 
+/** The companion switch is off, so this lamp has no power. */
+export function isLightSwitchOff(light, indexOrEntities) {
+    if (!light?.entity_id || !isLampEntityId(light.entity_id)) return false;
+    const index = asIndex(indexOrEntities);
+    const switchId = light.externalSwitchEntityId || externalSwitchIdForLight(light.entity_id, index);
+    if (!switchId) return false;
+    return entityStateOf(index.byId.get(switchId)) === 'off';
+}
+
 /**
  * Copy the light so the card shows off while its external switch is off.
  * Does not mutate the live Home Assistant state object.
@@ -101,6 +110,15 @@ export function commandLightWithSwitch(entityId, service, data, entities, call) 
 
     const switchDomain = switchId.split('.')[0];
     const turningOff = service === 'turn_off';
+    const switchEntry = asIndex(entities).byId.get(switchId);
+    const switchOff = entityStateOf(switchEntry) === 'off';
+    // Color and brightness cannot run through a switch that is off.
+    // Leave the switch off. A plain on/off tap still commands it.
+    const adjustment = service === 'turn_on' && data && Object.keys(data).some((key) => (
+        key !== 'entity_id' && data[key] != null
+    ));
+    if (switchOff && adjustment) return;
+
     call(switchDomain, turningOff ? 'turn_off' : 'turn_on', { entity_id: switchId });
     call(lightDomain, service === 'toggle' ? 'turn_on' : service, payload);
 }

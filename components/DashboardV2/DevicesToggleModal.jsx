@@ -12,7 +12,17 @@ import {
 import { X, Lightbulb, Snowflake, Minus, Plus } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { GestureDetector, Gesture } from 'react-native-gesture-handler';
+import { LinearGradient } from 'expo-linear-gradient';
 import ModalBackdrop from '../ModalBackdrop';
+import SmoothSlider, { SMOOTH_SLIDER_THUMB, SMOOTH_SLIDER_TRACK } from './SmoothSlider';
+import { authFetch } from '../../utils/authFetch';
+import {
+    buildLightColorTempPayload,
+    colorTempBoundsForLights,
+    kelvinToSliderPct,
+    readColorTempKelvin,
+    sliderPctToKelvin,
+} from '../../utils/lightServicePayload';
 import Animated, {
     useSharedValue, useAnimatedStyle, withTiming, withSpring, runOnJS,
 } from 'react-native-reanimated';
@@ -25,16 +35,105 @@ import { compareNaturalNames } from '../../utils/naturalSort';
 
 const C_PRIMARY = '#8947ca';
 const UNASSIGNED = '__unassigned__';
-/** Lights modal: first tab — only lights that are currently on (all rooms). */
+/** House-wide color and brightness for every light that is on. */
+const LIGHTS_TAB = '__lights__';
+/** Lights modal: only lights that are currently on (all rooms). */
 const ON_TAB = '__on__';
+const RGB_MODES = new Set(['rgb', 'rgbw', 'rgbww', 'hs', 'xy']);
+const HOUSE_SLIDER_H = SMOOTH_SLIDER_THUMB + 18;
+const HOUSE_TRACK_TOP = (HOUSE_SLIDER_H - SMOOTH_SLIDER_TRACK) / 2;
 const SCREEN_H = Dimensions.get('window').height;
 const LIST_MAX_H = Math.round(SCREEN_H * 0.5);
 /** Keep optimistic UI until live state agrees for this long (avoids stale WS flicker). */
 const CONFIRM_MS = 450;
+/** Unlock a house slider once every light reports the target, or after this long. */
+const HOUSE_SYNC_MS = 22000;
+const BRIGHT_TOL = 8;
+const KELVIN_TOL = 60;
+const HUE_TOL = 16;
 
 function isDeviceOn(item, kind) {
     if (kind === 'lights') return item.state === 'on';
     return isClimatePoweredOn(item);
+}
+
+function isCctLight(item) {
+    const attrs = item?.attributes || {};
+    const modes = attrs.supported_color_modes || [];
+    return modes.includes('color_temp')
+        || attrs.color_temp_kelvin != null
+        || attrs.min_color_temp_kelvin != null
+        || attrs.min_mireds != null;
+}
+
+function isRgbLight(item) {
+    const attrs = item?.attributes || {};
+    const modes = attrs.supported_color_modes || [];
+    return modes.some((m) => RGB_MODES.has(m));
+}
+
+function supportsBrightness(item) {
+    const attrs = item?.attributes || {};
+    const modes = attrs.supported_color_modes || [];
+    if (modes.some((m) => m === 'brightness' || m === 'color_temp' || RGB_MODES.has(m))) return true;
+    if (attrs.brightness != null) return true;
+    return false;
+}
+
+function rgbToHue([r, g, b]) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    if (max === min) return 0;
+    let h;
+    if (max === r) h = ((g - b) / (max - min)) % 6;
+    else if (max === g) h = (b - r) / (max - min) + 2;
+    else h = (r - g) / (max - min) + 4;
+    return ((h * 60) + 360) % 360;
+}
+
+function hueDistance(a, b) {
+    const d = Math.abs(a - b) % 360;
+    return Math.min(d, 360 - d);
+}
+
+function hueToRgb(h) {
+    const s = 1;
+    const l = 0.5;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = l - c / 2;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (h < 60) { r = c; g = x; b = 0; }
+    else if (h < 120) { r = x; g = c; b = 0; }
+    else if (h < 180) { r = 0; g = c; b = x; }
+    else if (h < 240) { r = 0; g = x; b = c; }
+    else if (h < 300) { r = x; g = 0; b = c; }
+    else { r = c; g = 0; b = x; }
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+}
+
+function houseTargetMet(live, job) {
+    const attrs = live?.attributes || {};
+    if (job.key === 'bright') {
+        const b = Number(attrs.brightness);
+        return Number.isFinite(b) && Math.abs(b - job.brightness) <= BRIGHT_TOL;
+    }
+    if (job.key === 'cct') {
+        const mode = attrs.color_mode;
+        if (mode && mode !== 'color_temp' && mode !== 'white') return false;
+        const k = readColorTempKelvin(attrs);
+        return k != null && Math.abs(k - job.kelvin) <= KELVIN_TOL;
+    }
+    const mode = attrs.color_mode;
+    if (mode && !RGB_MODES.has(mode)) return false;
+    let hue = null;
+    if (Array.isArray(attrs.rgb_color) && attrs.rgb_color.length >= 3) hue = rgbToHue(attrs.rgb_color);
+    else if (Array.isArray(attrs.hs_color) && typeof attrs.hs_color[0] === 'number') hue = attrs.hs_color[0];
+    if (hue == null) return false;
+    return hueDistance(hue, job.hue) <= HUE_TOL;
 }
 
 function deviceName(item) {
@@ -82,6 +181,8 @@ export default function DevicesToggleModal({
     registryAreas = [],
     registryDevices = [],
     registryEntities = [],
+    lightMappings = [],
+    adminUrl = '',
     onClose,
     onToggle,
 }) {
@@ -94,6 +195,11 @@ export default function DevicesToggleModal({
     const [localById, setLocalById] = useState({});
     const matchSinceRef = useRef({});
     const confirmTimersRef = useRef({});
+    const dragKey = useRef(null);
+    const [houseBright, setHouseBright] = useState(50);
+    const [houseCct, setHouseCct] = useState(30);
+    const [houseHue, setHouseHue] = useState(0);
+    const [awaiting, setAwaiting] = useState(null);
 
     const sheetY = useSharedValue(700);
 
@@ -119,6 +225,8 @@ export default function DevicesToggleModal({
             sheetY.value = withTiming(0, { duration: 300 });
             setRoomFilter(isLights ? ON_TAB : 'all');
             setLocalById({});
+            setAwaiting(null);
+            dragKey.current = null;
             clearAllConfirmTimers();
         }
     }, [visible, kind, isLights, sheetY, clearAllConfirmTimers]);
@@ -386,6 +494,153 @@ export default function DevicesToggleModal({
     const offCount = Math.max(0, subtitleScope.length - onCount);
     const selectedRoom = roomPills.find((p) => p.value === roomFilter);
     const showLightsSections = isLights && roomFilter === ON_TAB;
+    const showHouseControls = isLights && roomFilter === LIGHTS_TAB;
+
+    const capById = useMemo(() => {
+        const map = {};
+        (lightMappings || []).forEach((row) => {
+            if (row?.entity_id && row.colorCapability) map[row.entity_id] = row.colorCapability;
+        });
+        return map;
+    }, [lightMappings]);
+    const cctOn = useMemo(() => onLights.filter((item) => {
+        const cap = capById[item.entity_id];
+        if (cap === 'rgb' && !isCctLight(item)) return false;
+        if (cap === 'cct') return true;
+        return isCctLight(item);
+    }), [onLights, capById]);
+    const rgbOn = useMemo(() => onLights.filter((item) => {
+        const cap = capById[item.entity_id];
+        if (cap === 'cct' && !isRgbLight(item)) return false;
+        if (cap === 'rgb') return true;
+        return isRgbLight(item);
+    }), [onLights, capById]);
+    const dimOn = useMemo(() => onLights.filter(supportsBrightness), [onLights]);
+    const cctBounds = useMemo(() => colorTempBoundsForLights(cctOn), [cctOn]);
+
+    const houseFromLights = useMemo(() => {
+        const brights = dimOn
+            .map((d) => Number(d.attributes?.brightness))
+            .filter((n) => Number.isFinite(n));
+        const bright = brights.length
+            ? Math.round((brights.reduce((s, n) => s + n, 0) / brights.length / 255) * 100)
+            : 50;
+        const kelvins = cctOn
+            .map((d) => readColorTempKelvin(d.attributes || {}))
+            .filter((k) => k != null);
+        const avgK = kelvins.length
+            ? kelvins.reduce((s, k) => s + k, 0) / kelvins.length
+            : (cctBounds.min + cctBounds.max) / 2;
+        const hues = rgbOn.map((d) => {
+            const rgb = d.attributes?.rgb_color;
+            if (Array.isArray(rgb) && rgb.length >= 3) return rgbToHue(rgb);
+            const hs = d.attributes?.hs_color;
+            if (Array.isArray(hs) && typeof hs[0] === 'number') return hs[0];
+            return null;
+        }).filter((h) => h != null);
+        const hue = hues.length
+            ? (hues.reduce((s, h) => s + h, 0) / hues.length / 360) * 100
+            : 0;
+        return {
+            bright,
+            cct: kelvinToSliderPct(avgK, cctBounds),
+            kelvin: Math.round(avgK),
+            hue,
+        };
+    }, [dimOn, cctOn, rgbOn, cctBounds]);
+
+    useEffect(() => {
+        const busy = awaiting?.key;
+        const drag = dragKey.current;
+        if (busy !== 'bright' && drag !== 'bright') setHouseBright(houseFromLights.bright);
+        if (busy !== 'cct' && drag !== 'cct') setHouseCct(houseFromLights.cct);
+        if (busy !== 'hue' && drag !== 'hue') setHouseHue(houseFromLights.hue);
+    }, [houseFromLights, awaiting]);
+
+    useEffect(() => {
+        if (!awaiting) return undefined;
+        const timer = setTimeout(() => setAwaiting(null), HOUSE_SYNC_MS);
+        return () => clearTimeout(timer);
+    }, [awaiting]);
+
+    useEffect(() => {
+        if (!awaiting) return;
+        const byId = new Map(devices.map((d) => [d.entity_id, d]));
+        const still = awaiting.ids.some((id) => {
+            const live = byId.get(id);
+            if (!live || live.state !== 'on') return false;
+            return !houseTargetMet(live, awaiting);
+        });
+        if (!still) setAwaiting(null);
+    }, [devices, awaiting]);
+
+    const disableAdaptiveForOnLights = useCallback(() => {
+        if (!adminUrl) return;
+        const areas = [...new Set(onLights.map((d) => d.area_id).filter(Boolean))];
+        if (!areas.length) return;
+        const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
+        areas.forEach((areaId) => {
+            authFetch(`${base}api/adaptive-lighting`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ area_id: areaId, enabled: false }),
+            }).catch(() => {});
+        });
+    }, [adminUrl, onLights]);
+
+    const holdSliders = (key) => {
+        dragKey.current = key;
+        disableAdaptiveForOnLights();
+    };
+
+    const sendGrouped = (items, build) => {
+        const groups = new Map();
+        items.forEach((item) => {
+            const payload = build(item);
+            const { entity_id: id, ...rest } = payload;
+            const key = JSON.stringify(rest);
+            if (!groups.has(key)) groups.set(key, { rest, ids: [] });
+            groups.get(key).ids.push(id);
+        });
+        groups.forEach(({ rest, ids }) => {
+            onToggle('light', 'turn_on', {
+                ...rest,
+                entity_id: ids.length === 1 ? ids[0] : ids,
+            });
+        });
+    };
+
+    const applyHouseBrightness = (pct) => {
+        if (!onToggle) return;
+        const brightness = Math.max(1, Math.round((pct / 100) * 255));
+        const ids = dimOn.map((item) => item.entity_id);
+        if (!ids.length) return;
+        dragKey.current = null;
+        setAwaiting({ key: 'bright', ids, brightness });
+        sendGrouped(dimOn, (item) => ({ entity_id: item.entity_id, brightness }));
+    };
+
+    const applyHouseCct = (pct) => {
+        if (!onToggle) return;
+        const kelvin = sliderPctToKelvin(pct, cctBounds);
+        const ids = cctOn.map((item) => item.entity_id);
+        if (!ids.length) return;
+        dragKey.current = null;
+        setAwaiting({ key: 'cct', ids, kelvin });
+        sendGrouped(cctOn, (item) => buildLightColorTempPayload(item.entity_id, item, kelvin));
+    };
+
+    const applyHouseRgb = (pct) => {
+        if (!onToggle) return;
+        const hue = (pct / 100) * 360;
+        const rgb = hueToRgb(hue);
+        const ids = rgbOn.map((item) => item.entity_id);
+        if (!ids.length) return;
+        dragKey.current = null;
+        setAwaiting({ key: 'hue', ids, hue });
+        // rgb_color only — a light that also has CCT leaves color temperature and takes this color.
+        sendGrouped(rgbOn, (item) => ({ entity_id: item.entity_id, rgb_color: rgb }));
+    };
 
     const handleToggle = (item) => {
         if (!onToggle || !item?.entity_id) return;
@@ -639,6 +894,7 @@ export default function DevicesToggleModal({
                         </View>
                     ) : null}
 
+
                     <View style={styles.listPane}>
                         {(showLightsSections ? roomSections.length === 0 : filtered.length === 0) ? (
                             <Text style={styles.emptyText}>
@@ -789,6 +1045,66 @@ const styles = StyleSheet.create({
         color: 'rgba(237,237,245,0.45)',
         fontSize: 10,
         fontFamily: CF.semibold,
+    },
+    houseContent: {
+        paddingHorizontal: 18,
+        paddingBottom: 12,
+        gap: 4,
+    },
+    houseHeading: {
+        color: '#fff',
+        fontSize: 16,
+        fontFamily: CF.bold,
+        marginBottom: 2,
+    },
+    houseHint: {
+        color: 'rgba(255,255,255,0.4)',
+        fontSize: 12,
+        fontFamily: CF.regular,
+        marginBottom: 10,
+    },
+    houseBlock: {
+        marginBottom: 14,
+    },
+    houseLabelRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        marginBottom: 6,
+    },
+    houseLabel: {
+        color: 'rgba(255,255,255,0.8)',
+        fontSize: 13,
+        fontFamily: CF.medium,
+    },
+    houseValue: {
+        color: '#fff',
+        fontSize: 13,
+        fontFamily: CF.bold,
+    },
+    houseRail: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        height: SMOOTH_SLIDER_TRACK,
+        borderRadius: SMOOTH_SLIDER_TRACK / 2,
+        backgroundColor: 'rgba(255,255,255,0.18)',
+        top: HOUSE_TRACK_TOP,
+    },
+    houseSpectrum: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        height: SMOOTH_SLIDER_TRACK,
+        borderRadius: SMOOTH_SLIDER_TRACK / 2,
+        top: HOUSE_TRACK_TOP,
+    },
+    hueDot: {
+        width: 16,
+        height: 16,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.4)',
     },
     listPane: {
         maxHeight: LIST_MAX_H,
