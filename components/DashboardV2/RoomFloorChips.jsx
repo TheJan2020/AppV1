@@ -1,4 +1,5 @@
 import { Text, TouchableOpacity, StyleSheet, ScrollView, View } from 'react-native';
+import { formatFloorLabel } from '../../utils/floorLabel';
 
 export default function RoomFloorChips({ floors, selectedFloor, onSelect }) {
     if (!floors?.length) return null;
@@ -17,9 +18,7 @@ export default function RoomFloorChips({ floors, selectedFloor, onSelect }) {
             >
                 {floors.map((floor) => {
                     const active = selectedFloor === floor.floor_id;
-                    const label = floor.name
-                        ? floor.name.toUpperCase()
-                        : String(floor.floor_id || '').toUpperCase();
+                    const label = formatFloorLabel(floor.name || floor.floor_id, { expand: true });
                     return (
                         <TouchableOpacity
                             key={floor.floor_id}

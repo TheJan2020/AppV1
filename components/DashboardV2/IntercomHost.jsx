@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import IntercomCallModal from './IntercomCallModal';
 import { getAdminUrl, getHaToken, loadHaProfiles, readSessionMirror } from '../../utils/storage';
-import { getIntercomUnlockService } from '../../services/intercomHaBridge';
+import { getIntercomUnlockService, subscribeIntercomUnlockService } from '../../services/intercomHaBridge';
 import IntercomCall from '../../modules/expo-intercom-call';
 import { registerForPushNotificationsAsync } from '../../services/notifications';
 import { setIntercomLineStatus } from '../../services/intercomLineStatus';
@@ -22,7 +22,10 @@ function readUser(raw) {
 
 export default function IntercomHost() {
     const [ctx, setCtx] = useState({ adminUrl: '', userId: '', userName: '', token: '' });
+    const [unlockService, setUnlockService] = useState(() => getIntercomUnlockService());
     const configuredKey = useRef('');
+
+    useEffect(() => subscribeIntercomUnlockService(setUnlockService), []);
 
     useEffect(() => {
         let cancelled = false;
@@ -67,11 +70,11 @@ export default function IntercomHost() {
                 if (!next.adminUrl) {
                     setIntercomLineStatus({ level: 'off' });
                 }
-                const key = `${next.adminUrl}|${next.userId}|${next.userName}`;
+                const key = `${next.adminUrl}|${next.userId}|${next.userName}|${next.token}`;
                 if (key !== configuredKey.current) {
                     configuredKey.current = key;
                     if (next.adminUrl && IntercomCall.isAvailable()) {
-                        IntercomCall.configure(next.adminUrl, next.userId, next.userName);
+                        IntercomCall.configure(next.adminUrl, next.userId, next.userName, next.token);
                     }
                     if (next.adminUrl) {
                         registerForPushNotificationsAsync().catch(() => {});
@@ -100,7 +103,7 @@ export default function IntercomHost() {
             adminUrl={ctx.adminUrl}
             userId={ctx.userId}
             userName={ctx.userName}
-            callService={getIntercomUnlockService()}
+            callService={unlockService}
             token={ctx.token}
         />
     );

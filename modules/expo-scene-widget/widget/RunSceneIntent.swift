@@ -31,7 +31,9 @@ struct RunSceneIntent: AppIntent {
     static var title: LocalizedStringResource = "Run Scene"
     static var isDiscoverable: Bool = false
     static var openAppWhenRun: Bool = false
-    static var authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+    /// Lock Screen taps must run while the phone is locked. Requiring
+    /// authentication makes those buttons do nothing until the phone is unlocked.
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @Parameter(title: "Entity ID")
     var entityId: String
@@ -51,6 +53,11 @@ struct RunSceneIntent: AppIntent {
         let parts = entityId.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[0].isEmpty else { throw RunSceneError.invalidEntity }
         let domain = String(parts[0])
+        let connection = SceneWidgetStore.loadConnection()
+        guard !connection.baseUrl.isEmpty, !connection.token.isEmpty else {
+            throw RunSceneError.missingConnection
+        }
+
         let service: String
         switch domain {
         case "automation":
@@ -59,13 +66,13 @@ struct RunSceneIntent: AppIntent {
             service = "press"
         case "scene", "script":
             service = "turn_on"
+        case "lock":
+            // Home Assistant has lock.lock and lock.unlock, not lock.toggle.
+            let state = try await fetchEntityState(entityId, connection: connection)
+            let unlocked = state == "unlocked" || state == "open"
+            service = unlocked ? "lock" : "unlock"
         default:
             service = "toggle"
-        }
-
-        let connection = SceneWidgetStore.loadConnection()
-        guard !connection.baseUrl.isEmpty, !connection.token.isEmpty else {
-            throw RunSceneError.missingConnection
         }
 
         guard let url = URL(string: "\(connection.baseUrl)/api/services/\(domain)/\(service)") else {
@@ -89,4 +96,27 @@ struct RunSceneIntent: AppIntent {
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
+}
+
+private func fetchEntityState(
+    _ entityId: String,
+    connection: (baseUrl: String, token: String)
+) async throws -> String {
+    let encoded = entityId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? entityId
+    guard let url = URL(string: "\(connection.baseUrl)/api/states/\(encoded)") else {
+        throw RunSceneError.invalidURL
+    }
+    var request = URLRequest(url: url)
+    request.timeoutInterval = 8
+    request.setValue("Bearer \(connection.token)", forHTTPHeaderField: "Authorization")
+    let (data, response) = try await URLSession.shared.data(for: request)
+    guard let http = response as? HTTPURLResponse else {
+        throw RunSceneError.httpStatus(-1)
+    }
+    guard (200...299).contains(http.statusCode),
+          let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let state = json["state"] as? String else {
+        throw RunSceneError.httpStatus(http.statusCode)
+    }
+    return state
 }

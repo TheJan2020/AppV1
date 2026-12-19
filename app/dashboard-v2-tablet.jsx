@@ -9,9 +9,10 @@ import { startSceneWidgetSync, syncSceneWidgetScenes, isWidgetControl } from '..
 import { getButlerBackendUrl } from '../utils/butlerBackend';
 import { fetchEnrichedLightMappings } from '../utils/lightMappingsClient';
 import { CF } from '../utils/typography';
+import useCoalescedValue from '../hooks/useCoalescedValue';
 
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, AppState, Alert } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, AppState, Alert, Platform } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import HeaderV2 from '../components/DashboardV2/HeaderV2';
@@ -21,8 +22,8 @@ import PersonBadges from '../components/DashboardV2/PersonBadges';
 import DevicesToggleModal from '../components/DashboardV2/DevicesToggleModal';
 import SettingsView from '../components/DashboardV2/SettingsView';
 import { HAService } from '../services/ha';
-import { applyHaStateChangedEvent, applyClimateServiceToEntity } from '../utils/haEntityMerge';
-import { Stack, useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
+import { applyHaStateChangedEvent, applyClimateServiceToEntity, applyLightServiceToEntity, foldHaStateEvents, pushHaEvent, rememberLightCommand } from '../utils/haEntityMerge';
+import { Stack, useRouter, useLocalSearchParams, useFocusEffect, useIsFocused } from 'expo-router';
 import { ensureAccountsMigrated } from '../services/accounts';
 import * as Haptics from 'expo-haptics';
 import NetworkModal from '../components/DashboardV2/NetworkModal';
@@ -35,6 +36,7 @@ import CamerasList from '../components/DashboardV2/CamerasList';
 import TabBar from '../components/DashboardV2/TabBar';
 import TabletSidebar from '../components/DashboardV2/TabletSidebar';
 import useDeviceType from '../hooks/useDeviceType';
+import { leadingPadding } from '../utils/layoutDirection';
 import RoomSheet from '../components/DashboardV2/RoomSheet';
 import SlideAction from '../components/DashboardV2/SlideAction';
 import BrainView from '../components/DashboardV2/BrainView';
@@ -46,7 +48,7 @@ import * as SecureStore from 'expo-secure-store';
 import { startHeartbeat, stopHeartbeat, updateAppState } from '../services/heartbeat';
 import { getRoomEntities, getEntityIdsForAreaIds, isShownToLayUser, explicitVisibilityRows } from '../utils/roomHelpers';
 import { isClimatePoweredOn, collectRoomClimatesForModal } from '../utils/acPowerSwitch';
-import { isCoverUiOpen } from '../utils/coverWindows';
+import { isCoverUiOpen, setCoverHideEndMotion } from '../utils/coverWindows';
 import {
     collectGroupedLightMemberIds,
     isLightCountableUnit,
@@ -83,6 +85,8 @@ import { persistRoomOrder, loadLocalRoomOrder, saveLocalRoomOrder, parentIdsFrom
 import { authFetch } from '../utils/authFetch';
 import { useLanMediaRoute } from '../hooks/useLanMediaRoute';
 
+const EMPTY_CAMERA_SENSORS = {};
+
 export default function DashboardV2Tablet() {
     const router = useRouter();
     const { userName: userNameParam, userId: userIdParam, switchKey: switchKeyParam } = useLocalSearchParams();
@@ -91,6 +95,7 @@ export default function DashboardV2Tablet() {
     const switchKey = Array.isArray(switchKeyParam) ? switchKeyParam[0] : switchKeyParam;
     const { isTablet, isLandscape, columns } = useDeviceType();
     const homeColumns = 4;
+    const cameraColumns = isLandscape ? 3 : 2;
     const homeRoomColumns = 6;
 
     const bootProf = peekBootProfile();
@@ -109,6 +114,10 @@ export default function DashboardV2Tablet() {
     const homeKeyRef = useRef(`${bootProf?.profileId || ''}::${toHaHttpUrl(bootProf?.url || '').replace(/\/+$/, '').toLowerCase()}`);
     const haLiveRef = useRef(false);
     const haConnectGenRef = useRef(0);
+    const dashboardFocusedRef = useRef(true);
+    const pendingEntityEventsRef = useRef(new Map());
+    const entityFlushRef = useRef(null);
+    const flushEntityBatchRef = useRef(() => {});
     const saveTimerRef = useRef(null);
     /**
      * Guards against overlapping loadConnectionConfig() calls. Account
@@ -125,10 +134,41 @@ export default function DashboardV2Tablet() {
     const roleFetchGenRef = useRef(0);
 
     const [entities, setEntities] = useState(() => bootValue('entities', []));
+    const entitiesForHomeStats = useCoalescedValue(
+        entities,
+        Platform.OS === 'android' ? 1200 : 0,
+    );
+    const screenFocused = useIsFocused();
+    dashboardFocusedRef.current = screenFocused;
+    flushEntityBatchRef.current = () => {
+        if (entityFlushRef.current) {
+            clearTimeout(entityFlushRef.current);
+            entityFlushRef.current = null;
+        }
+        const batch = pendingEntityEventsRef.current;
+        if (!batch.size) return;
+        pendingEntityEventsRef.current = new Map();
+        setEntities((prev) => {
+            let next = prev;
+            batch.forEach((events) => {
+                const state = events?.[events.length - 1]?.new_state;
+                if (!state?.entity_id) return;
+                const index = next.findIndex((e) => e.entity_id === state.entity_id);
+                if (next === prev) next = prev.slice();
+                if (index !== -1) next[index] = foldHaStateEvents(next[index], events);
+                else next.push(foldHaStateEvents(null, events));
+            });
+            return next;
+        });
+    };
+    useEffect(() => {
+        if (Platform.OS !== 'android' || !screenFocused) return;
+        flushEntityBatchRef.current();
+    }, [screenFocused]);
     const [cityName, setCityName] = useState(() => bootValue('cityName', 'Home'));
     const [badgeConfig, setBadgeConfig] = useState(() => bootValue('badgeConfig', null));
     const [currentFloor, setCurrentFloor] = useState(null);
-    const [activeTab, setActiveTab] = useState('tablet');
+    const [activeTab, setActiveTab] = useState(Platform.OS === 'android' ? 'home' : 'tablet');
     const [frigateCameras, setFrigateCameras] = useState(() => bootValue('frigateCameras', []));
     const [haCameras, setHaCameras] = useState([]);
     const [backendCameras, setBackendCameras] = useState(null);
@@ -300,10 +340,10 @@ export default function DashboardV2Tablet() {
         }
     };
 
-    const handleFrigateCameraPress = (camera) => {
+    const handleFrigateCameraPress = useCallback((camera) => {
         setSelectedFrigateCamera(camera);
         setShowFrigateModal(true);
-    };
+    }, []);
 
     const handleAccountSwitched = useCallback(async (account) => {
         const nextName = account?.username || account?.name || '';
@@ -316,7 +356,7 @@ export default function DashboardV2Tablet() {
             userId: nextId,
             switchKey: String(Date.now()),
         });
-        setActiveTab('tablet');
+        setActiveTab(Platform.OS === 'android' ? 'home' : 'tablet');
         setRoomSheetVisible(false);
         setSelectedRoom(null);
         setBackendCameras(null);
@@ -445,7 +485,7 @@ export default function DashboardV2Tablet() {
         if (rolesLoading || !Array.isArray(allowedScreens)) return;
         const current = activeTab === 'ai' ? 'butler' : activeTab;
         if (current !== 'home' && current !== 'settings' && current !== 'tablet' && !canShowScreen(allowedScreens, current)) {
-            setActiveTab('tablet');
+            setActiveTab(Platform.OS === 'android' ? 'home' : 'tablet');
         }
     }, [allowedScreens, activeTab, rolesLoading]);
 
@@ -524,6 +564,7 @@ export default function DashboardV2Tablet() {
             .then((res) => res.json())
             .then((data) => {
                 setBadgeConfig((prev) => mergeIncomingBadgeConfig(prev, data));
+                setCoverHideEndMotion(data?.cover_hide_end_motion);
                 const backendOrder = parentIdsFromConfig(mergeIncomingBadgeConfig(null, data));
                 if (backendOrder.length && !roomOrderSavingRef.current) {
                     setSavedRoomOrder((prev) => (sameRoomOrder(prev, backendOrder) ? prev : backendOrder));
@@ -733,6 +774,7 @@ export default function DashboardV2Tablet() {
                 .then(data => {
                     console.log('DEBUG: Fetched Admin Config Keys:', Object.keys(data));
                     setBadgeConfig((prev) => mergeIncomingBadgeConfig(prev, data));
+                    setCoverHideEndMotion(data?.cover_hide_end_motion);
                     const backendOrder = parentIdsFromConfig(mergeIncomingBadgeConfig(null, data));
                     if (backendOrder.length && !roomOrderSavingRef.current) {
                         setSavedRoomOrder((prev) => (sameRoomOrder(prev, backendOrder) ? prev : backendOrder));
@@ -887,15 +929,24 @@ export default function DashboardV2Tablet() {
                     const newState = eventData.new_state;
                     if (!newState) return;
 
-                    setEntities((prev) => {
-                        const index = prev.findIndex((e) => e.entity_id === newState.entity_id);
-                        if (index !== -1) {
-                            const next = [...prev];
-                            next[index] = applyHaStateChangedEvent(prev[index], eventData);
-                            return next;
-                        }
-                        return [...prev, newState];
-                    });
+                    if (Platform.OS !== 'android') {
+                        setEntities((prev) => {
+                            const index = prev.findIndex((e) => e.entity_id === newState.entity_id);
+                            if (index !== -1) {
+                                const next = [...prev];
+                                next[index] = applyHaStateChangedEvent(prev[index], eventData);
+                                return next;
+                            }
+                            return [...prev, newState];
+                        });
+                        return;
+                    }
+                    pushHaEvent(pendingEntityEventsRef.current, eventData);
+                    if (entityFlushRef.current) return;
+                    const delay = dashboardFocusedRef.current ? 500 : 1500;
+                    entityFlushRef.current = setTimeout(() => {
+                        flushEntityBatchRef.current();
+                    }, delay);
                 }
             });
         }
@@ -911,6 +962,11 @@ export default function DashboardV2Tablet() {
         return () => {
             clearTimeout(configTimer);
             configAbort.abort();
+            if (entityFlushRef.current) {
+                clearTimeout(entityFlushRef.current);
+                entityFlushRef.current = null;
+            }
+            pendingEntityEventsRef.current = new Map();
             haConnectGenRef.current += 1;
             if (service.current) {
                 if (service.current.disconnect) {
@@ -1165,7 +1221,17 @@ export default function DashboardV2Tablet() {
     const callService = (domain, serviceName, serviceData) => {
         if (service.current) {
             const entityId = serviceData?.entity_id;
-            if (domain === 'climate' && entityId) {
+            if (domain === 'light' && entityId) {
+                rememberLightCommand(entityId, serviceName, serviceData);
+                pendingEntityEventsRef.current.delete(entityId);
+                setEntities((prev) => {
+                    const index = prev.findIndex((e) => e.entity_id === entityId);
+                    if (index === -1) return prev;
+                    const next = [...prev];
+                    next[index] = applyLightServiceToEntity(prev[index], serviceName, serviceData);
+                    return next;
+                });
+            } else if (domain === 'climate' && entityId) {
                 setEntities((prev) =>
                     prev.map((e) =>
                         e.entity_id === entityId
@@ -1189,7 +1255,7 @@ export default function DashboardV2Tablet() {
     const callServiceRef = useRef(callService);
     callServiceRef.current = callService;
 
-    // Intercom door-unlock bridge disabled for now.
+    // Intercom disabled for now.
     // useEffect(() => {
     //     setIntercomUnlockService((domain, serviceName, serviceData) => (
     //         callServiceRef.current(domain, serviceName, serviceData)
@@ -1264,7 +1330,13 @@ export default function DashboardV2Tablet() {
             return;
         }
         if (tabId === 'home') {
-            router.push('/dashboard-v2');
+            // Android must stay on this screen. Pushing the phone dashboard
+            // reloads the whole home and drops the sidebar padding.
+            if (Platform.OS === 'android') {
+                setActiveTab('home');
+            } else {
+                router.push('/dashboard-v2');
+            }
         } else if (tabId === 'butler') {
             setActiveTab('ai');
         } else {
@@ -1420,7 +1492,7 @@ export default function DashboardV2Tablet() {
         registryAreas,
         registryDevices,
         registryEntities,
-        entities,
+        entitiesForHomeStats,
         sensorMappings,
         coverMappings,
         mediaMappings,
@@ -1535,7 +1607,7 @@ export default function DashboardV2Tablet() {
                 ...(buckets.get(room.area_id) || empty),
             })),
         };
-    }, [entities, registryDevices, registryEntities, sensorMappings, entityVisibility, roomsWithCounts, userName]);
+    }, [entitiesForHomeStats, registryDevices, registryEntities, sensorMappings, entityVisibility, roomsWithCounts, userName]);
 
     const doorSensors = useMemo(
         () => lockModalContactSensors(entities, sensorMappings),
@@ -1675,8 +1747,19 @@ export default function DashboardV2Tablet() {
         });
     };
 
+    const roomPressRef = useRef(handleRoomPress);
+    roomPressRef.current = handleRoomPress;
+    const stableRoomPress = useCallback((room) => {
+        roomPressRef.current?.(room);
+    }, []);
+    const openCctvTab = useCallback(() => setActiveTab('cctv'), []);
+    const onHomeCamerasUpdated = useCallback((ids) => {
+        setUserHomeCameras(Array.isArray(ids) ? ids : []);
+    }, []);
+
     // Sidebar is 80px wide — add a gutter so content isn't flush against it
-    const sidebarPadding = isLandscape ? { paddingLeft: 108 } : {};
+    const sidebarPadding = isLandscape && Platform.OS !== 'android' ? leadingPadding(108) : {};
+    const androidSidebarInset = Platform.OS === 'android' && isLandscape ? 88 : 0;
 
     const renderContent = () => {
         if (activeTab === 'home' || activeTab === 'tablet') {
@@ -1777,10 +1860,10 @@ export default function DashboardV2Tablet() {
                         rooms={roomsWithCounts}
                         registryEntities={registryEntities}
                         registryDevices={registryDevices}
-                        allEntities={entities}
-                        onRoomPress={handleRoomPress}
+                        allEntities={entitiesForHomeStats}
+                        onRoomPress={stableRoomPress}
                         layout="tablet-home"
-                        columns={homeRoomColumns}
+                        columns={Platform.OS === 'android' ? (isLandscape ? 6 : 2) : homeRoomColumns}
                         tabletPreviewCount={6}
                         haUrl={toHaHttpUrl(connectionConfig.url) || connectionConfig.url}
                         haToken={connectionConfig.token}
@@ -1793,7 +1876,7 @@ export default function DashboardV2Tablet() {
                         selectedCameraNames={homeCameraIds}
                         frigateService={frigateService.current}
                         onCameraPress={handleFrigateCameraPress}
-                        onAllCamerasPress={() => setActiveTab('cctv')}
+                        onAllCamerasPress={openCctvTab}
                         adminUrl={connectionConfig.adminUrl}
                         canEdit
                         availableCameras={displayCameras}
@@ -1801,13 +1884,11 @@ export default function DashboardV2Tablet() {
                         userId={userId}
                         username={userName}
                         selectionStorageKey={`home_cameras:${profileIdRef.current || ''}:${userId || userName || 'user'}`}
-                        onCamerasUpdated={(ids) => {
-                            setUserHomeCameras(Array.isArray(ids) ? ids : []);
-                        }}
-                        cameraSensors={badgeConfig?.camera_sensors || {}}
-                        haEntities={entities}
-                        columns={2}
-                        live={activeTab === 'home' && !showFrigateModal}
+                        onCamerasUpdated={onHomeCamerasUpdated}
+                        cameraSensors={badgeConfig?.camera_sensors || EMPTY_CAMERA_SENSORS}
+                        haEntities={entitiesForHomeStats}
+                        columns={cameraColumns}
+                        live={activeTab === 'home' && !showFrigateModal && (Platform.OS !== 'android' || screenFocused)}
                     />
                     ) : null}
                 </ScrollView>
@@ -1859,8 +1940,8 @@ export default function DashboardV2Tablet() {
                                 rooms={filteredRooms}
                                 registryEntities={registryEntities}
                                 registryDevices={registryDevices}
-                                allEntities={entities}
-                                onRoomPress={handleRoomPress}
+                                allEntities={entitiesForHomeStats}
+                                onRoomPress={stableRoomPress}
                                 layout="grid"
                                 columns={columns}
                                 haUrl={connectionConfig.url}
@@ -1907,7 +1988,8 @@ export default function DashboardV2Tablet() {
                             service={frigateService.current}
                             mediaBase={`${connectionConfig.adminUrl || ''}|${connectionConfig.url || ''}|${mediaEpoch}`}
                             onCameraPress={handleFrigateCameraPress}
-                            columns={columns}
+                            columns={cameraColumns}
+                            uniform
                             active={activeTab === 'cctv' && !showFrigateModal}
                             scrollable
                             contentContainerStyle={[styles.content, isLandscape && sidebarPadding]}
@@ -2004,6 +2086,7 @@ export default function DashboardV2Tablet() {
                     registryEntities={registryEntities}
                     lightMappings={lightMappings}
                     adminUrl={connectionConfig.adminUrl}
+                    adaptiveLightingEnabled={badgeConfig?.adaptive_lighting_enabled === true}
                     onClose={() => setDevicesToggleVisible(false)}
                     onToggle={callService}
                 />
@@ -2029,7 +2112,9 @@ export default function DashboardV2Tablet() {
                 />
             ) : null}
 
-            {renderContent()}
+            <View style={androidSidebarInset ? [{ flex: 1 }, leadingPadding(androidSidebarInset)] : { flex: 1 }}>
+                {renderContent()}
+            </View>
 
             {isLandscape ? (
                 <TabletSidebar activeTab={activeTab} onTabPress={handleTabPress} allowedTabs={allowedScreens} rolesLoading={rolesLoading} />

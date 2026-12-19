@@ -1,5 +1,5 @@
 import { memo, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Platform } from 'react-native';
 import { Image } from 'expo-image';
 import { Sofa, Bed, Bath, Utensils, Monitor, Lamp, Lightbulb, Fan, GalleryVerticalEnd, DoorOpen, Thermometer, Droplets, Satellite } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -19,6 +19,39 @@ const getIconForRoom = (name) => {
 
 const formatRoomName = (name) => formatDisplayName(name);
 
+function CardFade({ style }) {
+    // iPhone keeps the short bottom fade. On Android that box starts mid-photo
+    // and reads as a line, so the shade runs the full card and only darkens the name.
+    if (Platform.OS === 'android') {
+        return (
+            <LinearGradient
+                colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0)', 'rgba(0,0,0,0.28)', 'rgba(0,0,0,0.78)']}
+                locations={[0, 0.55, 0.82, 1]}
+                style={StyleSheet.absoluteFill}
+                pointerEvents="none"
+            />
+        );
+    }
+    return (
+        <LinearGradient
+            colors={['transparent', 'rgba(0,0,0,0.15)', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0.97)']}
+            locations={[0, 0.4, 0.7, 1]}
+            style={style}
+        />
+    );
+}
+
+function NameFade({ style, children }) {
+    if (Platform.OS === 'android') {
+        return <View style={style}>{children}</View>;
+    }
+    return (
+        <LinearGradient colors={['transparent', 'rgba(0,0,0,0.90)']} locations={[0, 1]} style={style}>
+            {children}
+        </LinearGradient>
+    );
+}
+
 
 function RoomsList({
     rooms,
@@ -28,7 +61,6 @@ function RoomsList({
     onAllRoomsPress,
     layout = 'horizontal', // 'horizontal' | 'grid' | 'tablet-home'
     columns = 2,
-    tabletPreviewCount = 6,
     registryEntities = [],
     registryDevices = [],
     allEntities = [],
@@ -37,22 +69,24 @@ function RoomsList({
     sensorMappings = []
 }) {
     const [gridWidth, setGridWidth] = useState(0);
-    const [roomsExpanded, setRoomsExpanded] = useState(false);
     const GRID_GAP = 12;
+    const TABLET_HOME_VISIBLE = 6;
     const isTabletHome = layout === 'tablet-home';
     const isGridLayout = layout === 'grid' || isTabletHome;
-    const gridCardWidthPx =
-        isGridLayout && columns >= 4 && gridWidth > 0
-            ? Math.floor((gridWidth - GRID_GAP * (columns - 1)) / columns)
-            : null;
-    const gridCardWidth = isGridLayout && columns < 4
+    const androidTabletCards = Platform.OS === 'android' && (
+        isTabletHome || (layout === 'grid' && columns >= 3)
+    );
+    const useMeasuredWidth = isGridLayout && gridWidth > 0 && (columns >= 4 || androidTabletCards);
+    const gridCardWidthPx = useMeasuredWidth
+        ? Math.floor((gridWidth - GRID_GAP * (columns - 1)) / columns)
+        : null;
+    const gridCardWidth = isGridLayout && columns < 4 && !useMeasuredWidth
         ? `${Math.floor(100 / columns) - 2}%`
         : null;
     const horizontalCardWidth = columns > 2 ? 211 : 157;
-    const tabletDisplayRooms = isTabletHome && !roomsExpanded
-        ? rooms.slice(0, tabletPreviewCount)
-        : rooms;
-    const tabletHasMore = isTabletHome && rooms.length > tabletPreviewCount;
+    const tabletScrollCardWidth = isTabletHome && gridWidth > 0
+        ? Math.floor((gridWidth - GRID_GAP * (TABLET_HOME_VISIBLE - 1)) / TABLET_HOME_VISIBLE)
+        : null;
 
     if (!rooms || rooms.length === 0) {
         if (isGridLayout) {
@@ -89,10 +123,13 @@ function RoomsList({
                     styles.card,
                     isGridLayout && styles.gridCard,
                     isGridLayout && columns >= 6 && styles.gridCardCompact,
-                    isGridLayout && gridCardWidthPx != null && { width: gridCardWidthPx },
-                    isGridLayout && gridCardWidth != null && { width: gridCardWidth },
+                    !isTabletHome && isGridLayout && gridCardWidthPx != null && { width: gridCardWidthPx },
+                    !isTabletHome && isGridLayout && gridCardWidth != null && { width: gridCardWidth },
+                    isTabletHome && tabletScrollCardWidth != null && { width: tabletScrollCardWidth },
                     isGridLayout && columns >= 4 && styles.tabletCell,
                     layout === 'horizontal' && { width: horizontalCardWidth },
+                    Platform.OS === 'android' && styles.androidCard,
+                    androidTabletCards && styles.androidTabletCard,
                 ]}
                 onPress={() => onRoomPress && onRoomPress(room)}
             >
@@ -104,42 +141,31 @@ function RoomsList({
                             contentFit="cover"
                             cachePolicy="memory-disk"
                             recyclingKey={`${room.area_id}:${room.picture || ''}`}
+                            {...(Platform.OS === 'android' ? { transition: 0, priority: 'low' } : null)}
                         />
                         <View style={[
                             styles.darkOverlay,
                             { backgroundColor: overlayColor, opacity: overlayOpacity }
                         ]} />
-                        <LinearGradient
-                            colors={['transparent', 'rgba(0,0,0,0.15)', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0.97)']}
-                            locations={[0, 0.4, 0.7, 1]}
-                            style={styles.gradient}
-                        />
+                        <CardFade style={styles.gradient} />
                     </View>
                 ) : (
                     <View style={styles.placeholderBackground}>
-                        <Icon size={32} color="rgba(255,255,255,0.2)" />
+                        <Icon size={androidTabletCards ? 40 : 32} color="rgba(255,255,255,0.2)" />
                         <View style={[
                             styles.darkOverlay,
                             { backgroundColor: overlayColor, opacity: overlayOpacity }
                         ]} />
-                        <LinearGradient
-                            colors={['transparent', 'rgba(0,0,0,0.15)', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0.97)']}
-                            locations={[0, 0.4, 0.7, 1]}
-                            style={styles.gradient}
-                        />
+                        <CardFade style={styles.gradient} />
                     </View>
                 )}
 
-                <LinearGradient
-                    colors={['transparent', 'rgba(0,0,0,0.90)']}
-                    locations={[0, 1]}
-                    style={styles.textContainer}
-                >
-                    <Text style={styles.roomName} numberOfLines={1}>{displayName}</Text>
+                <NameFade style={styles.textContainer}>
+                    <Text style={[styles.roomName, androidTabletCards && styles.androidTabletName]} numberOfLines={1}>{displayName}</Text>
                     {room.hasPresenceSensor && (
                         <Satellite size={14} color="#4cd137" style={{ marginLeft: 6 }} />
                     )}
-                </LinearGradient>
+                </NameFade>
 
                 {/* Left Status - Sensors */}
                 <View style={styles.leftStatusRow}>
@@ -184,7 +210,7 @@ function RoomsList({
 
     const renderGrid = (roomList) => (
         <View
-            style={styles.gridContainer}
+            style={[styles.gridContainer, androidTabletCards && styles.androidTabletGrid]}
             onLayout={(e) => {
                 const w = e.nativeEvent.layout.width;
                 if (w > 0 && w !== gridWidth) setGridWidth(w);
@@ -200,18 +226,18 @@ function RoomsList({
                 <View style={styles.headerRow}>
                     <Text style={styles.title}>ROOMS</Text>
                 </View>
-                {renderGrid(tabletDisplayRooms)}
-                {tabletHasMore && (
-                    <TouchableOpacity
-                        style={styles.viewAllBtn}
-                        onPress={() => setRoomsExpanded((v) => !v)}
-                        activeOpacity={0.7}
-                    >
-                        <Text style={styles.viewAllBtnText}>
-                            {roomsExpanded ? 'Show less' : `View all rooms (${rooms.length})`}
-                        </Text>
-                    </TouchableOpacity>
-                )}
+                <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    nestedScrollEnabled
+                    onLayout={(e) => {
+                        const w = e.nativeEvent.layout.width;
+                        if (w > 0 && w !== gridWidth) setGridWidth(w);
+                    }}
+                    contentContainerStyle={styles.tabletScrollContent}
+                >
+                    {rooms.map((room, index) => renderCard(room, index))}
+                </ScrollView>
             </View>
         );
     }
@@ -268,29 +294,15 @@ const styles = StyleSheet.create({
         fontFamily: CF.semibold,
         letterSpacing: 0.3,
     },
-    viewAllBtn: {
-        alignSelf: 'center',
-        marginTop: 4,
-        marginBottom: 8,
-        paddingVertical: 10,
-        paddingHorizontal: 20,
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: 'rgba(137,71,202,0.35)',
-        backgroundColor: 'rgba(137,71,202,0.08)',
-    },
-    viewAllBtnText: {
-        color: '#b48ddd',
-        fontSize: 13,
-        fontFamily: CF.semibold,
-        letterSpacing: 0.2,
-    },
     settingsButton: {
         padding: 4,
     },
     scrollContent: {
         gap: 12,
         paddingRight: 20,
+    },
+    tabletScrollContent: {
+        gap: 12,
     },
     card: {
         width: 145,
@@ -305,6 +317,21 @@ const styles = StyleSheet.create({
         shadowOpacity: 0.75,
         shadowRadius: 28,
         elevation: 18,
+    },
+    androidCard: {
+        elevation: 0,
+        shadowOpacity: 0,
+    },
+    androidTabletCard: {
+        height: 210,
+        borderRadius: 22,
+    },
+    androidTabletName: {
+        fontSize: 18,
+    },
+    androidTabletGrid: {
+        justifyContent: 'flex-start',
+        columnGap: 12,
     },
     backgroundImage: {
         width: '100%',

@@ -1,19 +1,35 @@
-import * as Application from 'expo-application';
 import { Platform } from 'react-native';
+import * as Network from 'expo-network';
 import { authFetch } from '../utils/authFetch';
 import { currentDeviceLabel } from '../utils/deviceLabel';
 
 let heartbeatInterval = null;
 let currentAppState = 'foreground';
 let cachedDevice = null;
+let applicationModule;
+
+function loadApplication() {
+    if (applicationModule !== undefined) return applicationModule;
+    try {
+        applicationModule = require('expo-application');
+    } catch {
+        applicationModule = null;
+    }
+    return applicationModule;
+}
 
 async function getDeviceInfo() {
     if (cachedDevice) return cachedDevice;
     let deviceId = null;
+    const Application = loadApplication();
     try {
-        deviceId = Platform.OS === 'ios'
-            ? await Application.getIosIdForVendorAsync()
-            : Application.getAndroidId();
+        if (!Application) {
+            deviceId = null;
+        } else {
+            deviceId = Platform.OS === 'ios'
+                ? await Application.getIosIdForVendorAsync()
+                : Application.getAndroidId();
+        }
     } catch {
         deviceId = null;
     }
@@ -25,11 +41,23 @@ async function getDeviceInfo() {
     return cachedDevice;
 }
 
+async function getLanIp() {
+    try {
+        const ip = await Network.getIpAddressAsync();
+        const value = String(ip || '').trim();
+        if (!value || value === '0.0.0.0') return null;
+        return value;
+    } catch {
+        return null;
+    }
+}
+
 async function sendHeartbeat(adminUrl, userId, userName) {
     if (!adminUrl || !userId) return;
 
     try {
         const device = await getDeviceInfo();
+        const lanIp = await getLanIp();
         const url = `${adminUrl.replace(/\/$/, '')}/api/sessions/heartbeat`;
 
         await authFetch(url, {
@@ -41,6 +69,7 @@ async function sendHeartbeat(adminUrl, userId, userName) {
                 deviceName: device.deviceName,
                 deviceId: device.deviceId,
                 platform: device.platform,
+                lanIp,
                 appState: currentAppState,
             }),
             timeoutMs: 5000,

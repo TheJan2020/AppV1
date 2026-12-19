@@ -9,8 +9,9 @@
  */
 import React, { useState, useEffect } from 'react';
 import {
-    View, Text, StyleSheet, TouchableOpacity, Modal,
+    View, Text, StyleSheet, TouchableOpacity, Modal, Platform,
 } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { LinearGradient } from 'expo-linear-gradient';
 import { X, Power } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
@@ -61,7 +62,7 @@ function rgbToHue([r, g, b]) {
 const MODAL_THUMB = 30;
 const MODAL_TRACK_H = 34;
 
-function ModalGradientSlider({ value, max = 100, gradientColors, thumbColor, onChange, onRelease, showBubble = true }) {
+function ModalGradientSlider({ value, max = 100, gradientColors, thumbColor, onChange, onRelease, showBubble = true, barHeight = MODAL_TRACK_H }) {
     return (
         <SmoothSlider
             value={value}
@@ -72,13 +73,21 @@ function ModalGradientSlider({ value, max = 100, gradientColors, thumbColor, onC
             thumbSize={MODAL_THUMB}
             sliderHeight={MODAL_TRACK_H}
             thumbColor={thumbColor}
+            thumbBorder
             showBubble={showBubble}
             trackBg={
                 <LinearGradient
                     colors={gradientColors}
                     start={{ x: 0, y: 0.5 }}
                     end={{ x: 1, y: 0.5 }}
-                    style={{ height: MODAL_TRACK_H, borderRadius: MODAL_TRACK_H / 2 }}
+                    style={{
+                        position: 'absolute',
+                        left: 0,
+                        right: 0,
+                        height: barHeight,
+                        top: Math.max(0, (MODAL_TRACK_H - barHeight) / 2),
+                        borderRadius: barHeight / 2,
+                    }}
                 />
             }
         />
@@ -153,11 +162,12 @@ export default function LightControlModal({ visible, onClose, light, colorCapabi
         <Modal
             visible={!!visible}
             transparent
-            animationType="fade"
+            animationType={Platform.OS === 'android' ? 'none' : 'fade'}
             presentationStyle="overFullScreen"
             statusBarTranslucent
             onRequestClose={onClose}
         >
+            <GestureHandlerRootView style={{ flex: 1 }}>
             <View style={styles.overlay}>
                 <TouchableOpacity style={styles.backdrop} onPress={onClose} activeOpacity={1} />
 
@@ -215,9 +225,10 @@ export default function LightControlModal({ visible, onClose, light, colorCapabi
                             <ModalGradientSlider
                                 value={cctPct}
                                 max={100}
-                                gradientColors={['#FFD000', '#FFE082', '#FFF8E1', '#D6F5FF', '#A8CFFF']}
+                                gradientColors={['#FF9A1F', '#FFD56A', '#FFF6E4', '#D7ECFF', '#7EB6FF']}
                                 thumbColor={cctColor(kelvin)}
                                 showBubble={false}
+                                barHeight={22}
                                 onChange={setCctPct}
                                 onRelease={(v) => {
                                     Haptics.selectionAsync();
@@ -292,6 +303,7 @@ export default function LightControlModal({ visible, onClose, light, colorCapabi
                 )}
                 </View>
             </View>
+            </GestureHandlerRootView>
         </Modal>
     );
 }

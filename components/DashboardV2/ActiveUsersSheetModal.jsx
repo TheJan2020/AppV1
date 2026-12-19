@@ -17,6 +17,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useEffect } from 'react';
 import { CF } from '../../utils/typography';
+import { formatSessionIp } from './ActiveUsersHistoryList';
 
 const C_GREEN  = '#26D07C';
 const C_AMBER  = '#FFA000';
@@ -102,6 +103,11 @@ export default function ActiveUsersSheetModal({
                             {user.deviceName || 'iPhone'}
                         </Text>
                     </View>
+                    {!!formatSessionIp(user) && (
+                        <Text style={styles.ipText} numberOfLines={1} disableTranslation>
+                            {formatSessionIp(user)}
+                        </Text>
+                    )}
                 </View>
 
                 <View style={{ alignItems: 'flex-end', gap: 4 }}>
@@ -337,6 +343,11 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 5,
+    },
+    ipText: {
+        color: 'rgba(237,237,245,0.38)',
+        fontSize: 11,
+        fontFamily: CF.regular,
     },
     deviceText: {
         color: 'rgba(237,237,245,0.45)',

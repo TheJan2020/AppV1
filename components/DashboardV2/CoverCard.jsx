@@ -1,4 +1,4 @@
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet, Platform } from 'react-native';
 import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { Colors } from '../../constants/Colors';
@@ -17,14 +17,95 @@ import {
     COVER_BORDER_GRADIENT,
 } from '../../utils/coverVisualStyle';
 import { resolveCoverType, VERTICAL_COVER_TYPES, coverPositionFromTouchX, coverPositionFromPanelTouchX, coverPositionFromPanDelta } from '../../utils/coverControls';
-import { coversInStackOrder, inferCoverLayer, shouldShowLayerInAllTab, readCoverOpenPercent, uiOpenPercentToHaPosition, coverOpenStatusLabel } from '../../utils/coverWindows';
+import { coversInStackOrder, inferCoverLayer, shouldShowLayerInAllTab, readCoverOpenPercent, uiOpenPercentToHaPosition, coverOpenStatusLabel, resolveCoverMotion, isCoverBackward, haCoverService } from '../../utils/coverWindows';
 import CoverWindowSky from './CoverWindowSky';
 
 function readCoverPosition(cover) {
+    // readCoverOpenPercent already handles the closed state and Backward covers.
     const pos = readCoverOpenPercent(cover);
-    const state = String(cover?.stateObj?.state || cover?.state || '').toLowerCase();
-    if (state === 'closed' || pos < 5) return 0;
+    if (pos < 5) return 0;
     return pos;
+}
+
+/**
+ * A finger needs ~10px sideways to start a drag. Failing the drag after only
+ * 5px of vertical wobble made it drop most real-world swipes, so allow more.
+ */
+const DRAG_FAIL_OFFSET = 16;
+
+/**
+ * After the user sets a position, the card shows their value. If Home Assistant
+ * never reports that position (command failed / clamped / cover without
+ * position support), the card would stay wrong forever. This waits until the
+ * cover stops moving, then snaps the visual back to what HA really reports.
+ */
+function useSettleResync({ sharedPos, latestPos, isMoving, draggingRef }) {
+    const latestRef = useRef(latestPos);
+    const movingRef = useRef(isMoving);
+    const lastChangeRef = useRef(Date.now());
+    // Position the user asked for. While set, positions HA reports on the way
+    // there are ignored, so the card does not slide back before it arrives.
+    const holdRef = useRef(null);
+    if (latestRef.current !== latestPos) lastChangeRef.current = Date.now();
+    latestRef.current = latestPos;
+    movingRef.current = isMoving;
+    const timerRef = useRef(null);
+
+    const resyncNow = useCallback(() => {
+        holdRef.current = null;
+        if (draggingRef.current) return;
+        const raw = latestRef.current;
+        const valid = Number.isFinite(raw) ? raw : 0;
+        cancelAnimation(sharedPos);
+        sharedPos.value = withTiming(valid, { duration: POSITION_SYNC_MS, easing: Easing.out(Easing.cubic) });
+    }, [sharedPos, draggingRef]);
+
+    const scheduleResync = useCallback((target = null, attempt = 0) => {
+        if (attempt === 0) holdRef.current = Number.isFinite(target) ? target : null;
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => {
+            timerRef.current = null;
+            if (draggingRef.current) return;
+            const recentlyChanged = Date.now() - lastChangeRef.current < 3000;
+            if ((movingRef.current || recentlyChanged) && attempt < 20) {
+                scheduleResync(target, attempt + 1);
+                return;
+            }
+            resyncNow();
+        }, 3500);
+    }, [resyncNow, draggingRef]);
+
+    /**
+     * Call from the "HA position changed" effect. True = keep showing the
+     * requested target. Drops the hold once the cover has arrived.
+     */
+    const shouldHoldTarget = useCallback((reported) => {
+        const hold = holdRef.current;
+        if (hold == null) return false;
+        if (Number.isFinite(reported) && Math.abs(reported - hold) <= 2) {
+            holdRef.current = null;
+            return false;
+        }
+        return true;
+    }, []);
+
+    useEffect(() => () => {
+        if (timerRef.current) clearTimeout(timerRef.current);
+    }, []);
+
+    return { scheduleResync, resyncNow, shouldHoldTarget };
+}
+
+/** If a card unmounts mid-drag, release the parent scroll lock it took. */
+function useReleaseDragLockOnUnmount(draggingRef, onSliderDragEnd) {
+    const endRef = useRef(onSliderDragEnd);
+    endRef.current = onSliderDragEnd;
+    useEffect(() => () => {
+        if (draggingRef.current) {
+            draggingRef.current = false;
+            endRef.current?.();
+        }
+    }, [draggingRef]);
 }
 
 const SLAT_BAR_HEIGHT = PLEAT_BAR_WIDTH;
@@ -39,6 +120,17 @@ const PLEAT_GRADIENT_LOCATIONS = [0.38, 0.5, 0.62];
 
 /** Vertical pleat rib — soft 3-stop shading (no white highlight stripe) */
 const PleatBar = memo(function PleatBar({ barWidth, colors }) {
+    // One gradient per rib is expensive on Android when several windows open at once.
+    if (Platform.OS === 'android') {
+        const edge = Math.max(2, Math.round(barWidth * 0.28));
+        return (
+            <View style={{ width: barWidth, height: '100%', flexDirection: 'row' }}>
+                <View style={{ width: edge, height: '100%', backgroundColor: colors[0] }} />
+                <View style={{ flex: 1, height: '100%', backgroundColor: colors[1] || colors[0] }} />
+                <View style={{ width: edge, height: '100%', backgroundColor: colors[2] || colors[0] }} />
+            </View>
+        );
+    }
     return (
         <View style={{ width: barWidth, height: '100%' }}>
             <LinearGradient
@@ -54,6 +146,16 @@ const PleatBar = memo(function PleatBar({ barWidth, colors }) {
 
 /** Shutter slat — soft 3-stop vertical shading */
 const SlatBar = memo(function SlatBar({ barHeight, colors }) {
+    if (Platform.OS === 'android') {
+        const edge = Math.max(2, Math.round(barHeight * 0.28));
+        return (
+            <View style={{ height: barHeight, width: '100%' }}>
+                <View style={{ height: edge, width: '100%', backgroundColor: colors[0] }} />
+                <View style={{ flex: 1, width: '100%', backgroundColor: colors[1] || colors[0] }} />
+                <View style={{ height: edge, width: '100%', backgroundColor: colors[2] || colors[0] }} />
+            </View>
+        );
+    }
     return (
         <View style={{ height: barHeight, width: '100%' }}>
             <LinearGradient
@@ -466,7 +568,7 @@ function StackedCoverLayer({
  * Open/drag controls every cover on the window together.
  */
 export function AllLayersCoverCard({
-    covers, windowName, weather, onUpdate, onSliderDragStart, onSliderDragEnd,
+    covers, windowName, weather, onUpdate, onSliderDragStart, onSliderDragEnd, cardHeight,
 }) {
     const stackedCovers = useMemo(
         () => coversInStackOrder(
@@ -499,14 +601,23 @@ export function AllLayersCoverCard({
         setGroupDragging(active);
     }, []);
 
-    const anyOpening = covers.some(c => c.stateObj?.state === 'opening') || pendingAction === 'opening';
-    const anyClosing = covers.some(c => c.stateObj?.state === 'closing') || pendingAction === 'closing';
+    const anyOpening = covers.some(c => resolveCoverMotion(c, { pending: pendingAction }).opening);
+    const anyClosing = covers.some(c => resolveCoverMotion(c, { pending: pendingAction }).closing);
     const isMovingUp = anyOpening;
     const isMovingDown = anyClosing;
     const isMoving = isMovingUp || isMovingDown;
 
+    const { scheduleResync, resyncNow, shouldHoldTarget } = useSettleResync({
+        sharedPos: syncPosition,
+        latestPos: groupPosition,
+        isMoving,
+        draggingRef: groupDraggingRef,
+    });
+    useReleaseDragLockOnUnmount(groupDraggingRef, onSliderDragEnd);
+
     useEffect(() => {
         if (groupDraggingRef.current) return;
+        if (shouldHoldTarget(groupPosition)) return;
         cancelAnimation(syncPosition);
         syncPosition.value = withTiming(groupPosition, { duration: POSITION_SYNC_MS, easing: Easing.out(Easing.cubic) });
     }, [groupPosition]);
@@ -523,10 +634,6 @@ export function AllLayersCoverCard({
         }
     }, [covers, pendingAction]);
 
-    const onUpdateAll = useCallback((_entityId, domain, service, params) => {
-        covers.forEach(c => onUpdate?.(c.entity_id, domain, service, params));
-    }, [covers, onUpdate]);
-
     const handleAction = useCallback((action, params = {}) => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
         if (action === 'open') {
@@ -541,12 +648,21 @@ export function AllLayersCoverCard({
             setPendingAction(null);
             if (pendingTimeoutRef.current) clearTimeout(pendingTimeoutRef.current);
         }
-        onUpdateAll(null, 'cover', action === 'open' ? 'open_cover' : action === 'close' ? 'close_cover' : action === 'set_cover_position' ? 'set_cover_position' : 'stop_cover',
-            action === 'set_cover_position' && params?.position != null
-                ? { ...params, position: uiOpenPercentToHaPosition(covers[0], params.position) }
-                : params
-        );
-    }, [onUpdateAll]);
+        covers.forEach((c) => {
+            const service = action === 'open'
+                ? haCoverService(c, 'open_cover')
+                : action === 'close'
+                    ? haCoverService(c, 'close_cover')
+                    : action === 'set_cover_position'
+                        ? 'set_cover_position'
+                        : 'stop_cover';
+            const sent = action === 'set_cover_position' && params?.position != null
+                ? { ...params, position: uiOpenPercentToHaPosition(c, params.position) }
+                : params;
+            onUpdate?.(c.entity_id, 'cover', service, sent);
+        });
+        if (action === 'set_cover_position') scheduleResync(params?.position);
+    }, [covers, onUpdate, scheduleResync]);
 
     const arrowTranslateX = useSharedValue(0);
     const arrowTranslateX2 = useSharedValue(0);
@@ -589,7 +705,7 @@ export function AllLayersCoverCard({
     const makePanGesture = (usePanelCoords) => Gesture.Pan()
         .minDistance(5)
         .activeOffsetX([-10, 10])
-        .failOffsetY([-5, 5])
+        .failOffsetY([-DRAG_FAIL_OFFSET, DRAG_FAIL_OFFSET])
         .onStart(() => {
             cancelAnimation(syncPosition);
             isDragging.value = true;
@@ -614,10 +730,15 @@ export function AllLayersCoverCard({
                 syncPosition.value = coverPositionFromTouchX(e.x, fw, groupCoverType);
             }
         })
-        .onEnd(() => {
+        .onEnd((_e, success) => {
             isDragging.value = false;
             runOnJS(setGroupDraggingFlag)(false);
             if (onSliderDragEnd) runOnJS(onSliderDragEnd)();
+            // A cancelled drag (scroll took over, interrupted) must not send a command.
+            if (success === false) {
+                runOnJS(resyncNow)();
+                return;
+            }
             runOnJS(handleAction)('set_cover_position', { position: Math.round(syncPosition.value) });
         });
 
@@ -716,14 +837,12 @@ export function AllLayersCoverCard({
     );
 
     return (
-        <View style={curtainStyles.card}>
-            {isVerticalGroup
-                ? windowVisual
-                : (
-                    <GestureDetector gesture={frameGesture}>
-                        {windowVisual}
-                    </GestureDetector>
-                )}
+        <View style={[curtainStyles.card, cardHeight ? { height: cardHeight } : null]}>
+            {isVerticalGroup ? windowVisual : (
+                <GestureDetector gesture={frameGesture}>
+                    {windowVisual}
+                </GestureDetector>
+            )}
             <CoverCardFooter
                 name={displayName}
                 status={statusText}
@@ -734,7 +853,7 @@ export function AllLayersCoverCard({
 
 // ── Cover type classification ──────────────────────────────────────────────────
 export default function CoverCard({
-    cover, sensor, weather, onUpdate, needsChange, onSliderDragStart, onSliderDragEnd,
+    cover, sensor, weather, onUpdate, needsChange, onSliderDragStart, onSliderDragEnd, cardHeight,
 }) {
     if (!cover) return null;
 
@@ -751,6 +870,7 @@ export default function CoverCard({
                 needsChange={needsChange}
                 onSliderDragStart={onSliderDragStart}
                 onSliderDragEnd={onSliderDragEnd}
+                cardHeight={cardHeight}
             />
         );
     }
@@ -764,6 +884,7 @@ export default function CoverCard({
             needsChange={needsChange}
             onSliderDragStart={onSliderDragStart}
             onSliderDragEnd={onSliderDragEnd}
+            cardHeight={cardHeight}
         />
     );
 }
@@ -772,7 +893,7 @@ export default function CoverCard({
 // curtain_middle, curtain_left, curtain_right → animated window panels
 // curtain_roll → roll-down animated panel
 // Action buttons on BOTTOM
-function HorizontalCurtainCard({ cover, sensor, weather, onUpdate, needsChange, onSliderDragStart, onSliderDragEnd }) {
+function HorizontalCurtainCard({ cover, sensor, weather, onUpdate, needsChange, onSliderDragStart, onSliderDragEnd, cardHeight }) {
     const { attributes, state } = cover.stateObj;
     const visual = useMemo(() => getCoverVisualStyle(cover), [
         cover.displayName,
@@ -807,8 +928,13 @@ function HorizontalCurtainCard({ cover, sensor, weather, onUpdate, needsChange, 
         }
     }, [coverState]);
 
-    const isMovingUp = sensorState === 'UP' || coverState === 'opening' || pendingAction === 'opening';
-    const isMovingDown = sensorState === 'DOWN' || coverState === 'closing' || pendingAction === 'closing';
+    const motion = resolveCoverMotion(cover, {
+        pending: pendingAction,
+        sensorUp: sensorState === 'UP',
+        sensorDown: sensorState === 'DOWN',
+    });
+    const isMovingUp = motion.opening;
+    const isMovingDown = motion.closing;
     const isMoving = isMovingUp || isMovingDown;
 
     // Animation
@@ -826,6 +952,14 @@ function HorizontalCurtainCard({ cover, sensor, weather, onUpdate, needsChange, 
         isDraggingRef.current = active;
     }, []);
 
+    const { scheduleResync, resyncNow, shouldHoldTarget } = useSettleResync({
+        sharedPos: visualPos,
+        latestPos: currentPosition,
+        isMoving,
+        draggingRef: isDraggingRef,
+    });
+    useReleaseDragLockOnUnmount(isDraggingRef, onSliderDragEnd);
+
     // Arrow animation for opening/closing indicator
     const arrowTranslateX = useSharedValue(0);   // left arrow (or single arrow)
     const arrowTranslateX2 = useSharedValue(0);  // right arrow (middle curtain only)
@@ -834,6 +968,7 @@ function HorizontalCurtainCard({ cover, sensor, weather, onUpdate, needsChange, 
     useEffect(() => {
         if (isDraggingRef.current) return;
         const validPos = isNaN(currentPosition) || currentPosition === null ? 0 : currentPosition;
+        if (shouldHoldTarget(validPos)) return;
         if (Math.abs(visualPos.value - validPos) < 0.5) return;
         cancelAnimation(visualPos);
         visualPos.value = withTiming(validPos, { duration: POSITION_SYNC_MS, easing: Easing.out(Easing.cubic) });
@@ -898,7 +1033,10 @@ function HorizontalCurtainCard({ cover, sensor, weather, onUpdate, needsChange, 
 
     const handleAction = (action, params = {}) => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        const service = action === 'stop' ? 'stop_cover' : (action === 'open' ? 'open_cover' : action === 'set_cover_position' ? 'set_cover_position' : 'close_cover');
+        const service = haCoverService(
+            cover,
+            action === 'stop' ? 'stop_cover' : (action === 'open' ? 'open_cover' : action === 'set_cover_position' ? 'set_cover_position' : 'close_cover'),
+        );
 
         // Optimistically show motion immediately — don't wait for socket round-trip
         if (action === 'open') {
@@ -920,13 +1058,14 @@ function HorizontalCurtainCard({ cover, sensor, weather, onUpdate, needsChange, 
                 ? { ...params, position: uiOpenPercentToHaPosition(cover, params.position) }
                 : params
         );
+        if (action === 'set_cover_position') scheduleResync(params?.position);
     };
     // right = open, left = close
     // activeOffsetX: only activate after 10px horizontal — lets ScrollView handle vertical scrolls
     const curtainPanGesture = Gesture.Pan()
         .minDistance(5)
         .activeOffsetX([-10, 10])
-        .failOffsetY([-5, 5])
+        .failOffsetY([-DRAG_FAIL_OFFSET, DRAG_FAIL_OFFSET])
         .onStart(() => {
             cancelAnimation(visualPos);
             isDragging.value = true;
@@ -945,10 +1084,15 @@ function HorizontalCurtainCard({ cover, sensor, weather, onUpdate, needsChange, 
                 visualPos.value = coverPositionFromTouchX(e.x, fw, coverType);
             }
         })
-        .onEnd(() => {
+        .onEnd((_e, success) => {
             isDragging.value = false;
             runOnJS(setDraggingFlag)(false);
             if (onSliderDragEnd) runOnJS(onSliderDragEnd)();
+            // A cancelled drag must not send a command — snap back instead.
+            if (success === false) {
+                runOnJS(resyncNow)();
+                return;
+            }
             runOnJS(handleAction)('set_cover_position', { position: Math.round(visualPos.value) });
         });
 
@@ -958,7 +1102,7 @@ function HorizontalCurtainCard({ cover, sensor, weather, onUpdate, needsChange, 
     const rollPanGesture = Gesture.Pan()
         .minDistance(5)
         .activeOffsetY([-10, 10])
-        .failOffsetX([-5, 5])
+        .failOffsetX([-DRAG_FAIL_OFFSET, DRAG_FAIL_OFFSET])
         .onStart(() => {
             cancelAnimation(visualPos);
             isDragging.value = true;
@@ -972,10 +1116,14 @@ function HorizontalCurtainCard({ cover, sensor, weather, onUpdate, needsChange, 
             const delta = (-e.translationY / fh) * 100;
             visualPos.value = Math.max(0, Math.min(100, dragStartPos.value + delta));
         })
-        .onEnd(() => {
+        .onEnd((_e, success) => {
             isDragging.value = false;
             runOnJS(setDraggingFlag)(false);
             if (onSliderDragEnd) runOnJS(onSliderDragEnd)();
+            if (success === false) {
+                runOnJS(resyncNow)();
+                return;
+            }
             runOnJS(handleAction)('set_cover_position', { position: Math.round(visualPos.value) });
         });
 
@@ -1057,7 +1205,7 @@ function HorizontalCurtainCard({ cover, sensor, weather, onUpdate, needsChange, 
     const statusText = isMovingUp ? 'Opening...' : isMovingDown ? 'Closing...' : posText;
 
     return (
-        <View style={[curtainStyles.card, needsChange && { borderColor: '#8947ca', borderWidth: 2 }]}>
+        <View style={[curtainStyles.card, cardHeight ? { height: cardHeight } : null, needsChange && { borderColor: '#8947ca', borderWidth: 2 }]}>
             {/* Window + Curtain Visual — entire area is draggable */}
             <GestureDetector gesture={isRoll || isShutterVisual ? rollGesture : curtainGesture}>
             <View
@@ -1198,7 +1346,7 @@ function HorizontalCurtainCard({ cover, sensor, weather, onUpdate, needsChange, 
 
 // ─── Vertical Shutter/Garage Card ────────────────────────────────────────────
 // Same logic & design as curtain_roll — panel drops from top
-function VerticalShutterCard({ cover, sensor, weather, onUpdate, needsChange, onSliderDragStart, onSliderDragEnd }) {
+function VerticalShutterCard({ cover, sensor, weather, onUpdate, needsChange, onSliderDragStart, onSliderDragEnd, cardHeight }) {
     const { attributes, state } = cover.stateObj;
     const visual = useMemo(() => getCoverVisualStyle(cover), [
         cover.displayName,
@@ -1227,8 +1375,13 @@ function VerticalShutterCard({ cover, sensor, weather, onUpdate, needsChange, on
         }
     }, [coverState]);
 
-    const isMovingUp = sensorState === 'UP' || coverState === 'opening' || pendingAction === 'opening';
-    const isMovingDown = sensorState === 'DOWN' || coverState === 'closing' || pendingAction === 'closing';
+    const motion = resolveCoverMotion(cover, {
+        pending: pendingAction,
+        sensorUp: sensorState === 'UP',
+        sensorDown: sensorState === 'DOWN',
+    });
+    const isMovingUp = motion.opening;
+    const isMovingDown = motion.closing;
     const isMoving = isMovingUp || isMovingDown;
 
     const posText = coverOpenStatusLabel(cover);
@@ -1247,10 +1400,19 @@ function VerticalShutterCard({ cover, sensor, weather, onUpdate, needsChange, on
         isDraggingRef.current = active;
     }, []);
 
+    const { scheduleResync, resyncNow, shouldHoldTarget } = useSettleResync({
+        sharedPos: visualPos,
+        latestPos: currentPosition,
+        isMoving,
+        draggingRef: isDraggingRef,
+    });
+    useReleaseDragLockOnUnmount(isDraggingRef, onSliderDragEnd);
+
     // Sync from HA (skip while dragging)
     useEffect(() => {
         if (isDraggingRef.current) return;
         const validPos = isNaN(currentPosition) || currentPosition === null ? 0 : currentPosition;
+        if (shouldHoldTarget(validPos)) return;
         if (Math.abs(visualPos.value - validPos) < 0.5) return;
         cancelAnimation(visualPos);
         visualPos.value = withTiming(validPos, { duration: POSITION_SYNC_MS, easing: Easing.out(Easing.cubic) });
@@ -1280,10 +1442,13 @@ function VerticalShutterCard({ cover, sensor, weather, onUpdate, needsChange, on
     // Actions
     const handleAction = (action, params = {}) => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        const service = action === 'stop' ? 'stop_cover'
-            : action === 'open' ? 'open_cover'
-            : action === 'set_cover_position' ? 'set_cover_position'
-            : 'close_cover';
+        const service = haCoverService(
+            cover,
+            action === 'stop' ? 'stop_cover'
+                : action === 'open' ? 'open_cover'
+                : action === 'set_cover_position' ? 'set_cover_position'
+                : 'close_cover',
+        );
 
         if (action === 'open') {
             setPendingAction('opening');
@@ -1302,6 +1467,7 @@ function VerticalShutterCard({ cover, sensor, weather, onUpdate, needsChange, on
                 ? { ...params, position: uiOpenPercentToHaPosition(cover, params.position) }
                 : params
         );
+        if (action === 'set_cover_position') scheduleResync(params?.position);
     };
 
     // Pan gesture — identical to rollPanGesture
@@ -1309,7 +1475,7 @@ function VerticalShutterCard({ cover, sensor, weather, onUpdate, needsChange, on
     const gesture = Gesture.Pan()
         .minDistance(5)
         .activeOffsetY([-10, 10])
-        .failOffsetX([-5, 5])
+        .failOffsetX([-DRAG_FAIL_OFFSET, DRAG_FAIL_OFFSET])
         .onStart(() => {
             cancelAnimation(visualPos);
             isDragging.value = true;
@@ -1323,10 +1489,14 @@ function VerticalShutterCard({ cover, sensor, weather, onUpdate, needsChange, on
             const delta = (-e.translationY / fh) * 100;
             visualPos.value = Math.max(0, Math.min(100, dragStartPos.value + delta));
         })
-        .onEnd(() => {
+        .onEnd((_e, success) => {
             isDragging.value = false;
             runOnJS(setDraggingFlag)(false);
             if (onSliderDragEnd) runOnJS(onSliderDragEnd)();
+            if (success === false) {
+                runOnJS(resyncNow)();
+                return;
+            }
             runOnJS(handleAction)('set_cover_position', { position: Math.round(visualPos.value) });
         });
 
@@ -1345,7 +1515,7 @@ function VerticalShutterCard({ cover, sensor, weather, onUpdate, needsChange, on
     }));
 
     return (
-        <View style={[curtainStyles.card, needsChange && { borderColor: '#8947ca', borderWidth: 2 }]}>
+        <View style={[curtainStyles.card, cardHeight ? { height: cardHeight } : null, needsChange && { borderColor: '#8947ca', borderWidth: 2 }]}>
             {/* Window area — identical structure to curtain_roll */}
             <GestureDetector gesture={gesture}>
                 <View

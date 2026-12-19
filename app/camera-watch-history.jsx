@@ -17,22 +17,29 @@ const RANGES = [
     { id: '90', label: '3 months', days: 90 },
 ];
 
+const AD_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 function formatWatched(ms) {
     const total = Math.max(0, Math.round((Number(ms) || 0) / 1000));
     const hours = Math.floor(total / 3600);
     const minutes = Math.floor((total % 3600) / 60);
     const seconds = total % 60;
-    const parts = [];
-    if (hours) parts.push(`${hours} ${hours === 1 ? 'hour' : 'hours'}`);
-    if (minutes) parts.push(`${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`);
-    if (seconds || parts.length === 0) parts.push(`${seconds} ${seconds === 1 ? 'second' : 'seconds'}`);
-    return parts.join(' ');
+    if (hours) return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
+    if (minutes) return `${minutes}m`;
+    return `${seconds}s`;
 }
 
-function formatClock(value) {
+function formatWhen(value) {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return '—';
-    return date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const month = AD_MONTHS[date.getMonth()];
+    const day = date.getDate();
+    const year = date.getFullYear();
+    let hours = date.getHours();
+    const minutes = String(date.getMinutes()).padStart(2, '0');
+    const suffix = hours >= 12 ? 'PM' : 'AM';
+    hours = hours % 12 || 12;
+    return `${month} ${day}, ${year}, ${hours}:${minutes} ${suffix}`;
 }
 
 function sameCamera(rowCamera, selected) {
@@ -128,7 +135,7 @@ export default function CameraWatchHistoryPage() {
                     <View style={styles.headerText}>
                         <View style={styles.titleRow}>
                             <History size={16} color="#8947ca" />
-                            <Text style={styles.title} numberOfLines={1}>{title}</Text>
+                            <Text style={styles.title}>{title}</Text>
                         </View>
                         <Text style={styles.subtitle}>
                             {lockedCamera ? 'Who watched this camera' : 'Who watched any camera on this home'}
@@ -191,23 +198,43 @@ export default function CameraWatchHistoryPage() {
                             <RefreshControl refreshing={refreshing} onRefresh={() => load(true)} tintColor="#fff" />
                         )}
                         ListEmptyComponent={<Text style={styles.empty}>No watching history for this filter.</Text>}
-                        renderItem={({ item }) => (
-                            <View style={styles.row}>
-                                {!lockedCamera ? (
-                                    <Text style={styles.camera} numberOfLines={1}>
-                                        {formatCameraName(item.camera) || item.camera || 'Camera'}
-                                    </Text>
-                                ) : null}
-                                <Text style={styles.name} numberOfLines={1} disableTranslation>
-                                    {item.userName || 'Someone'} · {item.deviceName || item.platform || 'iPhone'}
-                                </Text>
-                                <Text style={styles.meta}>Started  {formatClock(item.startedAt)}</Text>
-                                <Text style={styles.meta}>
-                                    Ended  {item.live ? 'Still watching' : formatClock(item.endedAt || item.startedAt)}
-                                </Text>
-                                <Text style={styles.watched}>Watched  {formatWatched(item.durationMs)}</Text>
-                            </View>
-                        )}
+                        renderItem={({ item }) => {
+                            const live = !!item.live;
+                            const person = item.userName || 'Someone';
+                            const device = item.deviceName || item.platform || 'iPhone';
+                            return (
+                                <View style={styles.card}>
+                                    <View style={styles.cardTop}>
+                                        <View style={styles.cardIdentity}>
+                                            {!lockedCamera ? (
+                                                <Text style={styles.camera}>
+                                                    {formatCameraName(item.camera) || item.camera || 'Camera'}
+                                                </Text>
+                                            ) : null}
+                                            <Text style={styles.name} disableTranslation>{person}</Text>
+                                            <Text style={styles.device} disableTranslation>{device}</Text>
+                                        </View>
+                                        <View style={[styles.pill, live && styles.pillLive]}>
+                                            <Text style={[styles.pillText, live && styles.pillTextLive]}>
+                                                {live ? 'Live' : formatWatched(item.durationMs)}
+                                            </Text>
+                                        </View>
+                                    </View>
+                                    <View style={styles.timeLine}>
+                                        <View style={styles.timeCol}>
+                                            <Text style={styles.timeLabel}>Started</Text>
+                                            <Text style={styles.timeValue} disableTranslation>{formatWhen(item.startedAt)}</Text>
+                                        </View>
+                                        <View style={styles.timeCol}>
+                                            <Text style={styles.timeLabel}>Ended</Text>
+                                            <Text style={styles.timeValue} disableTranslation>
+                                                {live ? 'Still watching' : formatWhen(item.endedAt || item.startedAt)}
+                                            </Text>
+                                        </View>
+                                    </View>
+                                </View>
+                            );
+                        }}
                     />
                 )}
             </View>
@@ -248,8 +275,9 @@ const styles = StyleSheet.create({
     },
     title: {
         color: '#fff',
-        fontSize: 18,
+        fontSize: 20,
         fontFamily: CF.bold,
+        flexGrow: 1,
         flexShrink: 1,
     },
     subtitle: {
@@ -288,7 +316,9 @@ const styles = StyleSheet.create({
     },
     list: {
         paddingHorizontal: 16,
+        paddingTop: 6,
         paddingBottom: 24,
+        gap: 10,
     },
     emptyWrap: {
         flexGrow: 1,
@@ -299,33 +329,79 @@ const styles = StyleSheet.create({
     empty: {
         color: 'rgba(255,255,255,0.45)',
         fontSize: 14,
+        fontFamily: CF.regular,
         textAlign: 'center',
     },
-    row: {
-        paddingVertical: 12,
-        borderBottomWidth: 1,
-        borderBottomColor: 'rgba(255,255,255,0.06)',
+    card: {
+        backgroundColor: 'rgba(255,255,255,0.05)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.08)',
+        borderRadius: 16,
+        padding: 14,
+        gap: 12,
+    },
+    cardTop: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: 12,
+    },
+    cardIdentity: {
+        flex: 1,
         gap: 2,
     },
     camera: {
         color: '#fff',
-        fontSize: 15,
+        fontSize: 16,
         fontFamily: CF.semibold,
     },
     name: {
-        color: 'rgba(255,255,255,0.72)',
-        fontSize: 13,
-        marginTop: 2,
+        color: '#fff',
+        fontSize: 15,
+        fontFamily: CF.semibold,
     },
-    meta: {
+    device: {
         color: 'rgba(255,255,255,0.45)',
         fontSize: 12,
-        marginTop: 2,
+        fontFamily: CF.regular,
     },
-    watched: {
-        color: '#fff',
-        fontSize: 13,
+    pill: {
+        backgroundColor: 'rgba(137,71,202,0.22)',
+        borderRadius: 999,
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+    },
+    pillLive: {
+        backgroundColor: 'rgba(76,175,80,0.18)',
+    },
+    pillText: {
+        color: '#d7b4ff',
+        fontSize: 12,
         fontFamily: CF.semibold,
-        marginTop: 4,
+    },
+    pillTextLive: {
+        color: '#8BE08F',
+    },
+    timeLine: {
+        flexDirection: 'row',
+        gap: 12,
+        paddingTop: 10,
+        borderTopWidth: 1,
+        borderTopColor: 'rgba(255,255,255,0.06)',
+    },
+    timeCol: {
+        flex: 1,
+        gap: 3,
+    },
+    timeLabel: {
+        color: 'rgba(255,255,255,0.38)',
+        fontSize: 11,
+        fontFamily: CF.medium,
+        letterSpacing: 0.4,
+        textTransform: 'uppercase',
+    },
+    timeValue: {
+        color: 'rgba(255,255,255,0.9)',
+        fontSize: 13,
+        fontFamily: CF.regular,
     },
 });

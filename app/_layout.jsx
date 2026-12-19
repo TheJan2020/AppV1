@@ -4,13 +4,13 @@ import { Colors } from '../constants/Colors';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import ErrorBoundary from '../components/ErrorBoundary';
 import PurpleTopGlow from '../components/PurpleTopGlow';
-import { useEffect, useCallback, useState } from 'react';
-import { LogBox, Dimensions, View, I18nManager } from 'react-native';
+import { useEffect, useCallback, useState, useSyncExternalStore } from 'react';
+import { LogBox, Dimensions, View, I18nManager, Platform } from 'react-native';
 import { useFonts } from 'expo-font';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { PushNotifProvider } from '../services/NotifContext';
 import { preloadLocalLightIcons } from '../utils/lightTypeAssets';
-// Intercom disabled for now.
+// Intercom disabled for now so it cannot slow the app.
 // import { startNativeIncomingCalls } from '../services/notifications';
 // import IntercomHost from '../components/DashboardV2/IntercomHost';
 import { CF } from '../utils/typography';
@@ -19,7 +19,7 @@ import * as SecureStore from 'expo-secure-store';
 import { preloadDashboardSnapshot } from '../utils/dashboardCache';
 import { loadHaProfiles } from '../utils/storage';
 import { bootstrapLanguage } from '../utils/language';
-import { getLanguage } from '../utils/languageStore';
+import { getLanguage, subscribeLanguage } from '../utils/languageStore';
 import { installAlertTranslation, loadTranslationCache } from '../utils/translate';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -67,6 +67,8 @@ export default function RootLayout() {
         'Cairo-Bold':              require('../assets/fonts/Cairo-Bold.ttf'),
     });
     const [languageReady, setLanguageReady] = useState(false);
+    const language = useSyncExternalStore(subscribeLanguage, getLanguage, getLanguage);
+    const androidArabic = Platform.OS === 'android' && language === 'ar';
 
     const onLayoutRootView = useCallback(() => {
         // Native splash stays up until the Lottie splash in index.jsx is painted.
@@ -93,7 +95,7 @@ export default function RootLayout() {
     }, []);
 
     useEffect(() => {
-        // startNativeIncomingCalls(); // intercom disabled for now
+        // startNativeIncomingCalls();
         preloadLocalLightIcons().catch(() => {});
         (async () => {
             try {
@@ -124,7 +126,10 @@ export default function RootLayout() {
     return (
         <PushNotifProvider>
             <ErrorBoundary>
-                <GestureHandlerRootView style={{ flex: 1 }} onLayout={onLayoutRootView}>
+                <GestureHandlerRootView
+                    style={[{ flex: 1 }, androidArabic ? { direction: 'rtl' } : null]}
+                    onLayout={onLayoutRootView}
+                >
                     {fontsLoaded && languageReady ? (
                         <>
                             <StatusBar style="light" />
@@ -140,7 +145,7 @@ export default function RootLayout() {
                                     contentStyle: {
                                         backgroundColor: '#09091A',
                                     },
-                                    animation: I18nManager.isRTL ? 'slide_from_left' : 'slide_from_right',
+                                    animation: (androidArabic || I18nManager.isRTL) ? 'slide_from_left' : 'slide_from_right',
                                 }}
                             >
                                 <Stack.Screen name="index" options={{ headerShown: false }} />

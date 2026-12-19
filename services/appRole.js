@@ -29,46 +29,58 @@ export function hasAppUserIdentity(userId, username) {
     return !!(String(userId || '').trim() || String(username || '').trim());
 }
 
+function requestWasCanceled(err) {
+    return /cancel|abort/i.test(String(err?.message || err || ''));
+}
+
 export async function fetchAppRole({ adminUrl, token, userId, username }) {
     if (!hasAppUserIdentity(userId, username)) {
         return null;
     }
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
-    try {
-        const base = String(adminUrl || '').replace(/\/+$/, '');
-        if (!base) return null;
-        const qs = new URLSearchParams({
-            userId: String(userId || ''),
-            username: String(username || ''),
-        });
-        const res = await authFetch(`${base}/api/app-role?${qs}`, {
-            headers: {
-                Accept: 'application/json',
-            },
-            timeoutMs: 8000,
-            signal: controller?.signal,
-        }, token);
-        const data = await res.json().catch(() => null);
-        if (res.ok && data && !data.pending && data.roleId !== 'pending' && (data.roleId || Array.isArray(data.screens))) {
-            const roleId = data.roleId || 'guest';
-            const role = {
-                roleId,
-                roleName: data.roleName || (roleId === 'guest' ? 'Guest' : roleId),
-                screens: Array.isArray(data.screens) && data.screens.length
-                    ? data.screens
-                    : ['home'],
-                allCameras: roleId === 'guest' ? data.allCameras === true : data.allCameras !== false,
-                cameras: Array.isArray(data.cameras) ? data.cameras : [],
-                allRooms: data.allRooms !== false,
-                rooms: Array.isArray(data.rooms) ? data.rooms : [],
-            };
-            return { ...role, screens: screensForRole(role) };
+    const base = String(adminUrl || '').replace(/\/+$/, '');
+    if (!base) return null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
+        try {
+            const qs = new URLSearchParams({
+                userId: String(userId || ''),
+                username: String(username || ''),
+            });
+            const res = await authFetch(`${base}/api/app-role?${qs}`, {
+                headers: {
+                    Accept: 'application/json',
+                },
+                timeoutMs: 15000,
+                signal: controller?.signal,
+            }, token);
+            const data = await res.json().catch(() => null);
+            if (res.ok && data && !data.pending && data.roleId !== 'pending' && (data.roleId || Array.isArray(data.screens))) {
+                const roleId = data.roleId || 'guest';
+                const role = {
+                    roleId,
+                    roleName: data.roleName || (roleId === 'guest' ? 'Guest' : roleId),
+                    screens: Array.isArray(data.screens) && data.screens.length
+                        ? data.screens
+                        : ['home'],
+                    allCameras: roleId === 'guest' ? data.allCameras === true : data.allCameras !== false,
+                    cameras: Array.isArray(data.cameras) ? data.cameras : [],
+                    allRooms: data.allRooms !== false,
+                    rooms: Array.isArray(data.rooms) ? data.rooms : [],
+                };
+                return { ...role, screens: screensForRole(role) };
+            }
+            return null;
+        } catch (e) {
+            if (attempt === 0 && requestWasCanceled(e)) {
+                await new Promise((resolve) => setTimeout(resolve, 700));
+                continue;
+            }
+            console.log('[AppRole] fetch failed:', e?.message || e);
+            return null;
+        } finally {
+            if (timer) clearTimeout(timer);
         }
-    } catch (e) {
-        console.log('[AppRole] fetch failed:', e?.message || e);
-    } finally {
-        if (timer) clearTimeout(timer);
     }
     return null;
 }
@@ -215,7 +227,7 @@ export function camerasFromBackendPayload(data) {
     return toDisplayCameras(data.cameras || []);
 }
 
-export async function fetchRoleCameras({ adminUrl, token, userId, username }) {
+async function fetchRoleCamerasOnce({ adminUrl, token, userId, username }) {
     const base = String(adminUrl || '').replace(/\/+$/, '');
     if (!base) return { cameras: [], homeCameras: [], allCameras: true, camerasGloballyEnabled: true };
     const qs = new URLSearchParams({
@@ -224,13 +236,13 @@ export async function fetchRoleCameras({ adminUrl, token, userId, username }) {
         username: String(username || ''),
     });
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 20000) : null;
     try {
         const res = await authFetch(`${base}/api/cameras?${qs}`, {
             headers: {
                 Accept: 'application/json',
             },
-            timeoutMs: 8000,
+            timeoutMs: 20000,
             signal: controller?.signal,
         }, token);
         if (!res.ok) throw new Error(`cameras ${res.status}`);
@@ -243,6 +255,16 @@ export async function fetchRoleCameras({ adminUrl, token, userId, username }) {
         };
     } finally {
         if (timer) clearTimeout(timer);
+    }
+}
+
+export async function fetchRoleCameras(args) {
+    try {
+        return await fetchRoleCamerasOnce(args);
+    } catch (e) {
+        if (!requestWasCanceled(e)) throw e;
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        return fetchRoleCamerasOnce(args);
     }
 }
 

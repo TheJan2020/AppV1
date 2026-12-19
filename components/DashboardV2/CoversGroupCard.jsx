@@ -32,7 +32,7 @@ import * as Haptics from 'expo-haptics';
 import CoverCard, { AllLayersCoverCard } from './CoverCard';
 import CoverLayerFilter from './CoverLayerFilter';
 import { Heading, CF, RoomDeviceStatus } from '../../utils/typography';
-import { groupCoversByWindow, layersForWindow, defaultLayerTab, ALL_LAYERS_ID, COVER_LAYER_Z_ORDER, isMasterCover, readCoverOpenPercent, uiOpenPercentToHaPosition, isCoverUiOpen } from '../../utils/coverWindows';
+import { groupCoversByWindow, layersForWindow, defaultLayerTab, ALL_LAYERS_ID, COVER_LAYER_Z_ORDER, isMasterCover, isCoverBackward, resolveCoverMotion, readCoverOpenPercent, uiOpenPercentToHaPosition, isCoverUiOpen, haCoverService } from '../../utils/coverWindows';
 import { toggleCoverWindow, toggleCoverEntities } from '../../utils/coverWindowControl';
 import SmoothSlider, { SMOOTH_SLIDER_THUMB as THUMB, SMOOTH_SLIDER_TRACK as TRACK } from './SmoothSlider';
 import RoomGroupIconButton, { ROOM_GROUP_ICON_GLYPH_SIZE } from './RoomGroupIconButton';
@@ -44,6 +44,13 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 /** Matches LightsGroupCard — room content 20+20, group card 18+18 */
 const COVERS_GROUP_HORIZONTAL_PAD = 18;
 const COVERS_GRID_GAP = 10;
+/** Gap between master-controller commands to each curtain. */
+const MASTER_SEND_GAP_MS = 200;
+/** A curtain this close to the target (in %) counts as arrived. */
+const MASTER_POSITION_TOLERANCE = 1;
+const MASTER_MAX_RETRIES = 3;
+const TABLET_WINDOW_HEIGHT = 380;
+const WINDOW_PAIR_GAP = 12;
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 function getPosition(cover) {
@@ -77,6 +84,15 @@ function coversForDots(covers) {
 function isCurtainType(cover) {
     const t = cover.coverType || '';
     return t === 'curtain_middle' || t === 'curtain_left' || t === 'curtain_right' || t === 'curtain_roll';
+}
+
+/** Curtains only — shutters and garage doors are never moved by the master slider. */
+function isMasterTargetCurtain(cover) {
+    const t = cover?.coverType || '';
+    if (t === 'shutter' || t === 'garage') return false;
+    if (cover?.coverLayer === 'shutter') return false;
+    const hay = `${cover?.entity_id || ''} ${cover?.displayName || ''}`.toLowerCase();
+    return !hay.includes('garage');
 }
 
 const SENSOR_SIDE_ORDER = { left: 0, middle: 1, center: 1, right: 2 };
@@ -173,7 +189,7 @@ function PositionSlider({ value, onRelease, onDragStart, onDragEnd }) {
 }
 
 // ── Individual expanded cover card — uses the full CoverCard design ───────
-function ExpandedCoverCard({ cover, allEntities, weather, onUpdate, onSliderDragStart, onSliderDragEnd }) {
+function ExpandedCoverCard({ cover, allEntities, weather, onUpdate, onSliderDragStart, onSliderDragEnd, cardHeight }) {
     const sensorId = cover.linkedSensorId || cover.entity_id.replace('cover.', 'sensor.');
     const sensor   = allEntities?.find(e => e.entity_id === sensorId);
     return (
@@ -181,6 +197,7 @@ function ExpandedCoverCard({ cover, allEntities, weather, onUpdate, onSliderDrag
             cover={cover}
             sensor={sensor}
             weather={weather}
+            cardHeight={cardHeight}
             onUpdate={onUpdate}
             onSliderDragStart={onSliderDragStart}
             onSliderDragEnd={onSliderDragEnd}
@@ -188,8 +205,11 @@ function ExpandedCoverCard({ cover, allEntities, weather, onUpdate, onSliderDrag
     );
 }
 
-/** Keeps cover cards mounted — only toggles visibility for instant tab switches. */
+/** iPhone keeps every layer mounted so switching tabs is instant.
+ *  Android only builds the layer on screen — hidden cards were still
+ *  drawing every pleat and made the windows section slow to appear. */
 function WindowTabPanel({ active, children }) {
+    if (Platform.OS === 'android' && !active) return null;
     return (
         <View
             style={[styles.windowTabPanel, !active && styles.windowTabPanelHidden]}
@@ -204,7 +224,7 @@ function WindowTabPanel({ active, children }) {
 // ── Window group — filter by layer, show matching cover cards ─────────────
 function WindowCoverSection({
     window, covers, allEntities, weather, onUpdate, onSliderDragStart, onSliderDragEnd, gridColumns, coverCellWidth,
-    onToggleOverride,
+    onToggleOverride, paired, pairWidth, cardHeight,
 }) {
     const layers = useMemo(() => layersForWindow(covers), [covers]);
     const [activeLayer, setActiveLayer] = useState(() => defaultLayerTab(layersForWindow(covers)));
@@ -247,14 +267,17 @@ function WindowCoverSection({
         } catch (err) {
             console.warn('[WindowCoverSection] toggle failed:', err?.message ?? err);
             const service = windowIsOpen ? 'close_cover' : 'open_cover';
-            covers.forEach(c => onUpdate?.(c.entity_id, 'cover', service, {}));
+            covers.forEach(c => onUpdate?.(c.entity_id, 'cover', haCoverService(c, service), {}));
         } finally {
             setToggling(false);
         }
     };
 
     return (
-        <View style={styles.windowSection}>
+        <View style={[
+            styles.windowSection,
+            paired && pairWidth > 0 && { width: pairWidth, borderBottomWidth: 0 },
+        ]}>
             <View style={styles.windowHeader}>
                 <RoomGroupIconButton
                     active={windowIsOpen}
@@ -293,7 +316,12 @@ function WindowCoverSection({
                 value={activeLayer}
                 onChange={setActiveLayer}
             />
-            <View style={[styles.grid, styles.windowGrid, styles.windowTabStack]}>
+            <View style={[
+                styles.grid,
+                styles.windowGrid,
+                styles.windowTabStack,
+                cardHeight ? { minHeight: cardHeight } : null,
+            ]}>
                 {showAllTab && (
                     <WindowTabPanel active={activeLayer === ALL_LAYERS_ID}>
                         <View style={[styles.cell, styles.cellWindow, styles.cellFullWidth]}>
@@ -301,6 +329,7 @@ function WindowCoverSection({
                                 covers={covers}
                                 windowName={window.name}
                                 weather={weather}
+                                cardHeight={cardHeight}
                                 onUpdate={onUpdate}
                                 onSliderDragStart={onSliderDragStart}
                                 onSliderDragEnd={onSliderDragEnd}
@@ -315,6 +344,7 @@ function WindowCoverSection({
                                 cover={c}
                                 allEntities={allEntities}
                                 weather={weather}
+                                cardHeight={cardHeight}
                                 onUpdate={onUpdate}
                                 onSliderDragStart={onSliderDragStart}
                                 onSliderDragEnd={onSliderDragEnd}
@@ -337,7 +367,9 @@ export default function CoversGroupCard({
 }) {
     const isTabletSplit = variant === 'tabletSplit';
     const [expanded, setExpanded] = useState(false);
-    const { width: windowWidth } = useWindowDimensions();
+    const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+    const shortSide = Math.min(windowWidth, windowHeight);
+    const tabletWindows = shortSide >= 768 || (Platform.OS === 'android' && windowWidth > windowHeight);
 
     const coverCellWidth = useMemo(() => {
         const cols = Math.max(1, gridColumns);
@@ -348,6 +380,16 @@ export default function CoversGroupCard({
                 : ww - 40 - COVERS_GROUP_HORIZONTAL_PAD * 2;
         return Math.max(0, Math.floor((inner - COVERS_GRID_GAP * (cols - 1)) / cols));
     }, [windowWidth, contentWidth, gridColumns]);
+
+    const windowPairWidth = useMemo(() => {
+        if (!tabletWindows) return 0;
+        const ww = windowWidth > 0 ? windowWidth : 1024;
+        const inner =
+            contentWidth != null && contentWidth > 0
+                ? (isTabletSplit ? contentWidth : contentWidth - COVERS_GROUP_HORIZONTAL_PAD * 2)
+                : ww - 40 - COVERS_GROUP_HORIZONTAL_PAD * 2;
+        return Math.max(0, Math.floor((inner - WINDOW_PAIR_GAP) / 2));
+    }, [tabletWindows, windowWidth, contentWidth, isTabletSplit]);
 
     const weatherEntity = useMemo(
         () => allEntities?.find((e) => e.entity_id?.startsWith('weather.')),
@@ -386,10 +428,169 @@ export default function CoversGroupCard({
         ))
         : 0;
 
+    // ── App master (multi-window rooms) ───────────────────────────────────
+    // HA's master curtain does not know which curtains are wired backward, so
+    // with 2+ windows the app sends a direction-corrected command to each one.
+    const appMasterTargets = useMemo(() => {
+        const pool = hasWindowGroups
+            ? windowGroups.flatMap((g) => g.covers)
+            : individualCovers.filter(isCurtainType);
+        const seen = new Set();
+        return pool.filter((c) => {
+            if (!c?.entity_id || seen.has(c.entity_id) || !isMasterTargetCurtain(c)) return false;
+            seen.add(c.entity_id);
+            return true;
+        });
+    }, [hasWindowGroups, windowGroups, individualCovers]);
+    const masterWindowCount = hasWindowGroups
+        ? windowGroups.filter((g) => g.covers.some((c) => appMasterTargets.includes(c))).length
+        : appMasterTargets.length;
+    const useAppMaster = masterWindowCount > 1 && appMasterTargets.length > 1;
+    const appMasterOpen = appMasterTargets.some(isActive);
+    // Slider = average open % over every physical curtain (chiffon / blackout
+    // per window). 1 of 4 curtains at 50% → 13%, not 50%.
+    const appMasterValue = useMemo(() => {
+        const byKey = new Map();
+        const add = (cover, windowId) => {
+            if (!appMasterTargets.includes(cover)) return;
+            const key = cover.coverLayer
+                ? `${windowId || cover.windowId || 'room'}|${cover.coverLayer}`
+                : cover.entity_id;
+            if (!byKey.has(key)) byKey.set(key, cover);
+        };
+        if (hasWindowGroups) {
+            windowGroups.forEach((g) => g.covers.forEach((c) => add(c, g.window?.id)));
+        } else {
+            appMasterTargets.forEach((c) => add(c, null));
+        }
+        const list = [...byKey.values()];
+        if (!list.length) return 0;
+        const total = list.reduce((sum, c) => sum + (getPosition(c) || 0), 0);
+        return Math.max(0, Math.min(100, Math.round(total / list.length)));
+    }, [appMasterTargets, hasWindowGroups, windowGroups]);
+
+    const appMasterTargetsRef = useRef(appMasterTargets);
+    appMasterTargetsRef.current = appMasterTargets;
+
+    // While curtains travel, HA reports every position on the way (90, 70, 40 …).
+    // Following those makes the slider jump back toward "open" before it closes.
+    // So after the user sets a value, the slider holds that target until the
+    // curtains arrive or stop moving, then shows the real average again.
+    const [masterHold, setMasterHold] = useState(null);
+    const lastValueChangeRef = useRef(Date.now());
+    useEffect(() => {
+        lastValueChangeRef.current = Date.now();
+        setMasterHold((hold) => (hold != null && Math.abs(appMasterValue - hold) <= 2 ? null : hold));
+    }, [appMasterValue]);
+    const shownMasterValue = masterHold != null ? masterHold : appMasterValue;
+
+    // When the hold ends, rebuild the slider so it shows the truth even if the
+    // curtains never reported the new position.
+    const [sliderEpoch, setSliderEpoch] = useState(0);
+    const sliderResetRef = useRef(null);
+    const sliderDraggingRef = useRef(false);
+    const scheduleSliderReset = useCallback((attempt = 0) => {
+        if (sliderResetRef.current) clearTimeout(sliderResetRef.current);
+        sliderResetRef.current = setTimeout(() => {
+            sliderResetRef.current = null;
+            // Never rebuild the slider while a finger is on it.
+            if (sliderDraggingRef.current) {
+                scheduleSliderReset(attempt);
+                return;
+            }
+            const moving = (appMasterTargetsRef.current || []).some((c) => {
+                const m = resolveCoverMotion(c);
+                return m.opening || m.closing;
+            });
+            const recentlyChanged = Date.now() - lastValueChangeRef.current < 3000;
+            if ((moving || recentlyChanged) && attempt < 20) {
+                scheduleSliderReset(attempt + 1);
+                return;
+            }
+            setMasterHold(null);
+            setSliderEpoch((n) => n + 1);
+        }, 4000);
+    }, []);
+    useEffect(() => () => {
+        if (sliderResetRef.current) clearTimeout(sliderResetRef.current);
+    }, []);
+
+    /** uiPercent: 0 = closed … 100 = open, applied per curtain with its own direction. */
+    const masterRetryRef = useRef(null);
+    useEffect(() => () => {
+        if (masterRetryRef.current) clearTimeout(masterRetryRef.current);
+    }, []);
+
+    /** Send one curtain to ui% the same way its own window card does. */
+    const sendCoverTo = useCallback((c, ui) => {
+        const sf = c?.stateObj?.attributes?.supported_features;
+        // HA SET_POSITION = 4. Unknown features → assume position works (like the window cards).
+        const canSetPosition = sf == null || (Number(sf) & 4) !== 0;
+        if (!canSetPosition && ui >= 100) {
+            onUpdate?.(c.entity_id, 'cover', haCoverService(c, 'open_cover'), {});
+        } else if (!canSetPosition && ui <= 0) {
+            onUpdate?.(c.entity_id, 'cover', haCoverService(c, 'close_cover'), {});
+        } else {
+            onUpdate?.(c.entity_id, 'cover', 'set_cover_position', {
+                position: uiOpenPercentToHaPosition(c, ui),
+            });
+        }
+    }, [onUpdate]);
+
+    const applyAppMaster = useCallback((uiPercent) => {
+        const ui = Math.max(0, Math.min(100, Math.round(Number(uiPercent) || 0)));
+        setMasterHold(ui);
+        scheduleSliderReset();
+        console.log('[CoversMaster] apply', ui, appMasterTargets.map((c) => `${c.entity_id}${isCoverBackward(c) ? ' (backward)' : ''}`));
+        // Send one curtain at a time with a short gap. Firing every command in the
+        // same millisecond can make Home Assistant scripts / template covers that
+        // run one at a time drop some of them.
+        appMasterTargets.forEach((c, i) => {
+            if (i === 0) sendCoverTo(c, ui);
+            else setTimeout(() => sendCoverTo(c, ui), i * MASTER_SEND_GAP_MS);
+        });
+
+        // Curtains often stop a little short (97 instead of 100) or drop a command.
+        // After they settle, send the target again to any curtain that is off,
+        // up to MASTER_MAX_RETRIES times.
+        if (masterRetryRef.current) clearTimeout(masterRetryRef.current);
+        const verify = (attempt) => {
+            masterRetryRef.current = setTimeout(() => {
+                masterRetryRef.current = null;
+                const missed = [];
+                (appMasterTargetsRef.current || []).forEach((c) => {
+                    const motion = resolveCoverMotion(c);
+                    if (motion.opening || motion.closing) {
+                        missed.push(c); // still travelling — check again later
+                        return;
+                    }
+                    const pos = getPosition(c);
+                    if (Math.abs(pos - ui) <= MASTER_POSITION_TOLERANCE) return;
+                    const attrs = c?.stateObj?.attributes || {};
+                    console.log('[CoversMaster] retry', attempt + 1, c.entity_id, {
+                        haState: c?.stateObj?.state,
+                        haPosition: attrs.current_position,
+                        uiPosition: pos,
+                        want: ui,
+                    });
+                    missed.push(c);
+                    setTimeout(() => sendCoverTo(c, ui), missed.length * MASTER_SEND_GAP_MS);
+                });
+                if (missed.length && attempt + 1 < MASTER_MAX_RETRIES) verify(attempt + 1);
+            }, 6000);
+        };
+        verify(0);
+    }, [appMasterTargets, sendCoverTo, scheduleSliderReset]);
+
     // ── Header icon → master curtain, or toggle all room covers via API ───
     const handleMasterToggle = async () => {
         if (groupToggling) return;
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+
+        if (useAppMaster) {
+            applyAppMaster(appMasterOpen ? 0 : 100);
+            return;
+        }
 
         if (masterCover) {
             // Position-only: don't trust HA open/closed state or open_cover/close_cover.
@@ -408,21 +609,36 @@ export default function CoversGroupCard({
         } catch (err) {
             console.warn('[CoversGroupCard] room toggle failed:', err?.message ?? err);
             const service = groupIsOpen ? 'close_cover' : 'open_cover';
-            individualCovers.forEach(c => onUpdate?.(c.entity_id, 'cover', service, {}));
+            individualCovers.forEach(c => onUpdate?.(c.entity_id, 'cover', haCoverService(c, service), {}));
         } finally {
             setGroupToggling(false);
         }
     };
 
     // ── Slider release → one call to master, HA propagates to all curtains ─
+    const handleSliderDragStart = useCallback(() => {
+        sliderDraggingRef.current = true;
+        onSliderDragStart?.();
+    }, [onSliderDragStart]);
+    const handleSliderDragEnd = useCallback(() => {
+        sliderDraggingRef.current = false;
+        onSliderDragEnd?.();
+    }, [onSliderDragEnd]);
     const handlePositionRelease = useCallback((rounded) => {
+        scheduleSliderReset();
+        if (useAppMaster) {
+            applyAppMaster(rounded);
+            return;
+        }
         if (!masterCover) return;
         const haPosition = uiOpenPercentToHaPosition(masterCover, rounded);
         onUpdate?.(masterCover.entity_id, 'cover', 'set_cover_position', { position: haPosition });
-    }, [masterCover, onUpdate]);
+    }, [useAppMaster, applyAppMaster, masterCover, onUpdate, scheduleSliderReset]);
 
     const toggle = () => {
-        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        if (Platform.OS !== 'android') {
+            LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        }
         setExpanded(v => !v);
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     };
@@ -431,9 +647,9 @@ export default function CoversGroupCard({
         <>
             <View style={[styles.header, isTabletSplit && styles.headerTabletSplit]}>
                 <RoomGroupIconButton
-                    active={groupIsOpen}
+                    active={useAppMaster ? appMasterOpen : groupIsOpen}
                     onPress={handleMasterToggle}
-                    disabled={groupToggling || !(masterCover || individualCovers.length)}
+                    disabled={groupToggling || !(useAppMaster || masterCover || individualCovers.length)}
                     accessibilityLabel="Toggle all windows"
                 >
                     <LayoutGrid size={ROOM_GROUP_ICON_GLYPH_SIZE} color="#fff" strokeWidth={1.2} />
@@ -448,13 +664,14 @@ export default function CoversGroupCard({
 
             <DotsRow covers={dotCovers} />
 
-            {masterCover && (
+            {(useAppMaster || masterCover) && (
                 <View style={styles.sliderSection}>
                     <PositionSlider
-                        value={sliderValue}
+                        key={sliderEpoch}
+                        value={useAppMaster ? shownMasterValue : sliderValue}
                         onRelease={handlePositionRelease}
-                        onDragStart={onSliderDragStart}
-                        onDragEnd={onSliderDragEnd}
+                        onDragStart={handleSliderDragStart}
+                        onDragEnd={handleSliderDragEnd}
                     />
                 </View>
             )}
@@ -480,36 +697,18 @@ export default function CoversGroupCard({
             {/* Expanded grid — master curtain excluded */}
             {expanded && (
                 <>
-                    {hasWindowGroups && windowGroups.map(({ window, covers: winCovers }) => (
-                        <WindowCoverSection
-                            key={window.id}
-                            window={window}
-                            covers={winCovers}
-                            allEntities={allEntities}
-                            weather={weatherEntity}
-                            onUpdate={onUpdate}
-                            onSliderDragStart={onSliderDragStart}
-                            onSliderDragEnd={onSliderDragEnd}
-                            gridColumns={gridColumns}
-                            coverCellWidth={coverCellWidth}
-                        />
-                    ))}
-
                     {(() => {
-                        const coversToShow = hasWindowGroups ? ungrouped : individualCovers;
-                        const ungroupedCurtains = hasWindowGroups
-                            ? []
-                            : coversToShow.filter(isCurtainType);
-                        const ungroupedOther = coversToShow.filter(c => !isCurtainType(c) && c.coverType);
-
-                        return (
-                            <>
-                                {/* Single / ungrouped curtains → window-style section (no window API needed) */}
-                                {ungroupedCurtains.map(c => (
+                        const windowCards = [];
+                        const pairProps = tabletWindows
+                            ? { paired: true, pairWidth: windowPairWidth, cardHeight: TABLET_WINDOW_HEIGHT }
+                            : {};
+                        if (hasWindowGroups) {
+                            windowGroups.forEach(({ window, covers: winCovers }) => {
+                                windowCards.push(
                                     <WindowCoverSection
-                                        key={c.entity_id}
-                                        window={{ id: null, name: c.displayName }}
-                                        covers={[c]}
+                                        key={window.id}
+                                        window={window}
+                                        covers={winCovers}
                                         allEntities={allEntities}
                                         weather={weatherEntity}
                                         onUpdate={onUpdate}
@@ -517,11 +716,41 @@ export default function CoversGroupCard({
                                         onSliderDragEnd={onSliderDragEnd}
                                         gridColumns={gridColumns}
                                         coverCellWidth={coverCellWidth}
-                                        onToggleOverride={(isOpen) => {
-                                            onUpdate?.(c.entity_id, 'cover', isOpen ? 'close_cover' : 'open_cover', {});
-                                        }}
+                                        {...pairProps}
                                     />
-                                ))}
+                                );
+                            });
+                        }
+                        const coversToShow = hasWindowGroups ? ungrouped : individualCovers;
+                        const ungroupedCurtains = hasWindowGroups
+                            ? []
+                            : coversToShow.filter(isCurtainType);
+                        const ungroupedOther = coversToShow.filter(c => !isCurtainType(c) && c.coverType);
+                        ungroupedCurtains.forEach(c => {
+                            windowCards.push(
+                                <WindowCoverSection
+                                    key={c.entity_id}
+                                    window={{ id: null, name: c.displayName }}
+                                    covers={[c]}
+                                    allEntities={allEntities}
+                                    weather={weatherEntity}
+                                    onUpdate={onUpdate}
+                                    onSliderDragStart={onSliderDragStart}
+                                    onSliderDragEnd={onSliderDragEnd}
+                                    gridColumns={gridColumns}
+                                    coverCellWidth={coverCellWidth}
+                                    onToggleOverride={(isOpen) => {
+                                        onUpdate?.(c.entity_id, 'cover', haCoverService(c, isOpen ? 'close_cover' : 'open_cover'), {});
+                                    }}
+                                    {...pairProps}
+                                />
+                            );
+                        });
+                        return (
+                            <>
+                                <View style={tabletWindows ? styles.windowPairRow : null}>
+                                    {windowCards}
+                                </View>
 
                                 {/* Shutters, garage, and any non-curtain covers → plain grid */}
                                 {ungroupedOther.length > 0 && (
@@ -667,6 +896,12 @@ const styles = StyleSheet.create({
         width: '100%',
     },
     cellWindow: {},
+    windowPairRow: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        justifyContent: 'space-between',
+        rowGap: 8,
+    },
     windowSection: {
         marginTop: 8,
         marginBottom: 12,

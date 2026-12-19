@@ -28,6 +28,7 @@ import Animated, {
     Extrapolation,
 } from 'react-native-reanimated';
 import { ButlerChatClient } from '../../services/butler/ButlerChatClient';
+import { AndroidChatHost } from '../../services/butler/androidChatBridge';
 import { getButlerBackendUrl, toButlerWsUrl } from '../../utils/butlerBackend';
 
 /** Hide Gemini thinking / tool-planning dumps from the chat bubble. */
@@ -145,6 +146,8 @@ function BrainView({
     const listRef = useRef(null);
     const inputRef = useRef(null);
     const draftRef = useRef('');
+    // Text the keyboard may write back into the field right after Send.
+    const sentEchoRef = useRef('');
     const chatClientRef = useRef(null);
     const streamingMsgIdRef = useRef(null);
     const sendingRef = useRef(false);
@@ -153,6 +156,17 @@ function BrainView({
 
     const syncDraft = useCallback((text) => {
         const next = typeof text === 'string' ? text : '';
+        const sent = sentEchoRef.current;
+        // Gboard/Samsung commit the old sentence again after clear(). Drop that echo.
+        if (sent && next.replace(/\s+$/g, '') === sent.replace(/\s+$/g, '')) {
+            const keep = draftRef.current.replace(/\s+$/g, '') === sent.replace(/\s+$/g, '')
+                ? ''
+                : draftRef.current;
+            draftRef.current = keep;
+            setHasText(keep.length > 0);
+            inputRef.current?.setNativeProps?.({ text: keep });
+            return;
+        }
         draftRef.current = next;
         setHasText(next.length > 0);
     }, []);
@@ -162,15 +176,29 @@ function BrainView({
     }, []);
 
     const clearDraft = useCallback(() => {
+        const sent = draftRef.current;
+        sentEchoRef.current = sent;
         draftRef.current = '';
         setHasText(false);
         // Clear in-place — remounting TextInput (via key) dismisses/reopens the keyboard.
-        const input = inputRef.current;
-        if (input) {
-            input.clear?.();
-            input.setNativeProps?.({ text: '' });
-        }
+        const wipe = () => {
+            const current = draftRef.current;
+            if (current && current.replace(/\s+$/g, '') !== sent.replace(/\s+$/g, '')) return;
+            draftRef.current = '';
+            setHasText(false);
+            const input = inputRef.current;
+            input?.clear?.();
+            input?.setNativeProps?.({ text: '' });
+        };
+        wipe();
         keepComposerFocused();
+        // The IME often writes the sent text back on the next frame.
+        requestAnimationFrame(wipe);
+        setTimeout(wipe, 40);
+        setTimeout(wipe, 140);
+        setTimeout(() => {
+            if (sentEchoRef.current === sent) sentEchoRef.current = '';
+        }, 700);
     }, [keepComposerFocused]);
 
     const scrollToLatest = useCallback((animated = true) => {
@@ -192,9 +220,6 @@ function BrainView({
                 client = new ButlerChatClient(wsBase);
 
                 client.on('close', () => {
-                    if (!cancelled) setChatStatus('error');
-                });
-                client.on('error', () => {
                     if (!cancelled) setChatStatus('error');
                 });
 
@@ -305,7 +330,14 @@ function BrainView({
             const fromScreen = Math.max(0, Math.ceil(screenH - (coords.screenY ?? screenH)));
             const reported = Math.ceil(coords.height ?? 0);
             // Prefer reported IME height; screenY math can under-report on Samsung/edge-to-edge.
-            return Math.max(reported, fromScreen);
+            let lift = Math.max(reported, fromScreen);
+            // A landscape tablet can report a lift as tall as the screen and
+            // throw the composer off the top. Phone keyboards stay under this.
+            if (Platform.OS === 'android') {
+                const maxLift = Math.round(Dimensions.get('window').height * 0.62);
+                if (lift > maxLift) lift = maxLift;
+            }
+            return lift;
         };
 
         const applyHeight = (next) => {
@@ -441,8 +473,19 @@ function BrainView({
         .activeOffsetX(12)
         .failOffsetY([-28, 28])
         .onTouchesDown((e, state) => {
-            const x = e?.allTouches?.[0]?.x ?? 999;
-            if (x > swipeEdge) state.fail();
+            const touch = e?.allTouches?.[0];
+            const x = touch?.x ?? 999;
+            if (x > swipeEdge) {
+                state.fail();
+                return;
+            }
+            // Landscape tablets report the composer touch at the left edge, so
+            // swipe-back would take the field and the keyboard never opens.
+            if (Platform.OS === 'android') {
+                const y = touch?.y ?? 0;
+                const h = Dimensions.get('window').height;
+                if (y > h - 150) state.fail();
+            }
         })
         .onStart(() => {
             runOnJS(dismissKeyboard)();
@@ -467,11 +510,13 @@ function BrainView({
         shadowOffset: { width: -8, height: 0 },
         shadowOpacity: interpolate(translateX.value, [0, 24], [0, 0.28], Extrapolation.CLAMP),
         shadowRadius: 12,
-        elevation: interpolate(translateX.value, [0, 24], [0, 12], Extrapolation.CLAMP),
+        // Android elevation is window-wide. Resting at 0 puts this panel behind
+        // the home screen on a landscape tablet, so taps never reach the chat.
     }));
 
     return (
         <View style={styles.swipeRoot}>
+            {Platform.OS === 'android' ? <AndroidChatHost /> : null}
             <GestureDetector gesture={swipeBackGesture}>
                 <Animated.View style={[styles.container, { paddingTop: insets.top + 8 }, swipeStyle]}>
             <View style={styles.header}>

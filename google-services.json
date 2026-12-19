@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "603666025457",
+    "project_id": "primewave-testing-a5ba3",
+    "storage_bucket": "primewave-testing-a5ba3.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:603666025457:android:7034ec6bc8e60d3f9c5250",
+        "android_client_info": {
+          "package_name": "ai.primewave.android"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBCXwa3WceRvh8Chs0g2JHe4uIB8b3b7VA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:603666025457:android:62eb7fb8f3a719b89c5250",
+        "android_client_info": {
+          "package_name": "ai.primewave.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBCXwa3WceRvh8Chs0g2JHe4uIB8b3b7VA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

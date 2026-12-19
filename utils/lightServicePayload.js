@@ -109,11 +109,45 @@ function ensureBrightness(payload, entityOrLight, attrs) {
     return payload;
 }
 
-/** Read kelvin from HA attrs (kelvin or mired). */
+/** Read kelvin from HA attrs (kelvin or mired). If they disagree, the mired value wins. */
 export function readColorTempKelvin(attrs = {}) {
-    if (attrs.color_temp_kelvin != null) return attrs.color_temp_kelvin;
-    if (attrs.color_temp != null) return Math.round(1000000 / attrs.color_temp);
-    return null;
+    const kelvin = Number(attrs.color_temp_kelvin);
+    const mired = Number(attrs.color_temp);
+    const fromKelvin = Number.isFinite(kelvin) && kelvin > 0 ? kelvin : null;
+    const fromMired = Number.isFinite(mired) && mired > 0 ? Math.round(1000000 / mired) : null;
+    if (fromKelvin != null && fromMired != null && Math.abs(fromKelvin - fromMired) > 80) {
+        return fromMired;
+    }
+    if (fromKelvin != null) return fromKelvin;
+    return fromMired;
+}
+
+/**
+ * Brightness for the color the bulb is already showing.
+ * A color-temperature or RGB bulb often ignores a brightness-only turn_on
+ * and stays at its old level.
+ */
+export function buildLightBrightnessPayload(entityId, entityOrLight, brightness) {
+    const attrs = getLightAttributes(entityOrLight);
+    const level = Math.max(1, Math.min(255, Math.round(Number(brightness) || 1)));
+    const payload = { entity_id: entityId, brightness: level };
+    const mode = attrs.color_mode;
+
+    if (mode === 'color_temp' || mode === 'white') {
+        const kelvin = readColorTempKelvin(attrs);
+        if (kelvin != null) {
+            if (prefersMiredColorTemp(attrs)) payload.color_temp = clampMired(kelvinToMired(kelvin), attrs);
+            else payload.color_temp_kelvin = clampKelvin(kelvin, attrs);
+        }
+    } else if (mode === 'hs' && Array.isArray(attrs.hs_color)) {
+        payload.hs_color = attrs.hs_color;
+    } else if (mode === 'xy' && Array.isArray(attrs.xy_color)) {
+        payload.xy_color = attrs.xy_color;
+    } else if (Array.isArray(attrs.rgb_color) && (mode === 'rgb' || mode === 'rgbw' || mode === 'rgbww')) {
+        payload.rgb_color = attrs.rgb_color;
+    }
+
+    return payload;
 }
 
 export function buildLightColorTempPayload(entityId, entityOrLight, kelvin) {

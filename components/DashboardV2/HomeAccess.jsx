@@ -33,7 +33,7 @@ import Animated, {
     cancelAnimation,
 } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, memo } from 'react';
 import Svg, { Path } from 'react-native-svg';
 import { CF } from '../../utils/typography';
 import ModalBackdrop from '../ModalBackdrop';
@@ -1088,7 +1088,7 @@ const mStyles = StyleSheet.create({
 // ─────────────────────────────────────────────────────────────────────────────
 //  HomeAccess — main export
 // ─────────────────────────────────────────────────────────────────────────────
-export default function HomeAccess({
+function HomeAccess({
     locks = [],
     covers = [],
     onToggleLock,
@@ -1484,3 +1484,5 @@ const styles = StyleSheet.create({
         borderRadius: 1.5,
     },
 });
+
+export default memo(HomeAccess);

@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Colors } from '../../constants/Colors';
 import { CF } from '../../utils/typography';
+import { formatSessionIp } from '../DashboardV2/ActiveUsersHistoryList';
 
 /**
  * ActiveUsersModal
@@ -124,6 +125,14 @@ export default function ActiveUsersModal({ visible, onClose, user, weather }) {
                                     <Text style={styles.infoValue} disableTranslation>{user.deviceName || 'iPhone'}</Text>
                                 </View>
                             </View>
+                            {!!formatSessionIp(user) && (
+                                <View style={styles.infoRow}>
+                                    <View style={styles.infoContent}>
+                                        <Text style={styles.infoLabel}>IP</Text>
+                                        <Text style={styles.infoValue} disableTranslation>{formatSessionIp(user)}</Text>
+                                    </View>
+                                </View>
+                            )}
                         </View>
 
                         {/* Platform */}

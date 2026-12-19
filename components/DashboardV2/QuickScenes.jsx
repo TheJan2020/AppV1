@@ -5,7 +5,7 @@ import {
 } from 'react-native';
 import { Edit2, Check, X, Search } from 'lucide-react-native';
 import SceneCard from './SceneCard';
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { useState, useCallback, useMemo, useEffect, useRef, memo } from 'react';
 import { authFetch } from '../../utils/authFetch';
 import { CF } from '../../utils/typography';
 import ModalBackdrop from '../ModalBackdrop';
@@ -378,7 +378,7 @@ export function EditScenesModal({
 const SCENE_COL_GAP = 10;
 
 // ── Main component ────────────────────────────────────────────────────────────
-export default function QuickScenes({ scenes = [], onScenePress, adminUrl, onScenesUpdated, columns = 2 }) {
+function QuickScenes({ scenes = [], onScenePress, adminUrl, onScenesUpdated, columns = 2 }) {
     const [editVisible, setEditVisible] = useState(false);
     const [gridWidth, setGridWidth] = useState(0);
     const sceneCellW =
@@ -619,4 +619,6 @@ const modal = StyleSheet.create({
         fontFamily: CF.bold,
     },
 });
+
+export default memo(QuickScenes);
 

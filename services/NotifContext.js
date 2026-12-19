@@ -30,17 +30,23 @@ export function PushNotifProvider({ children }) {
     const clearNotif = useCallback(() => setPendingNotif(null), []);
 
     useEffect(() => {
-        let Notifications;
+        let mod;
         try {
-            Notifications = require('expo-notifications');
+            mod = require('expo-notifications');
         } catch {
+            return undefined;
+        }
+        const Notifications = typeof mod?.addNotificationResponseReceivedListener === 'function'
+            ? mod
+            : mod?.default;
+        if (typeof Notifications?.addNotificationResponseReceivedListener !== 'function') {
             return undefined;
         }
 
         let sub;
         (async () => {
             try {
-                const last = await Notifications.getLastNotificationResponseAsync();
+                const last = await Notifications.getLastNotificationResponseAsync?.();
                 const parsed = parseResponse(last);
                 if (parsed) setPendingNotif(parsed);
             } catch { /* ignore */ }

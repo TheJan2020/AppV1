@@ -17,8 +17,8 @@ public class ExpoIntercomCallModule: Module {
       true
     }
 
-    Function("configure") { (adminUrl: String, userId: String, userName: String) in
-      IntercomCallManager.shared.configure(adminUrl: adminUrl, userId: userId, userName: userName)
+    Function("configure") { (adminUrl: String, userId: String, userName: String, token: String) in
+      IntercomCallManager.shared.configure(adminUrl: adminUrl, userId: userId, userName: userName, token: token)
     }
 
     Function("getVoipToken") { () -> String? in
@@ -33,8 +33,12 @@ public class ExpoIntercomCallModule: Module {
       IntercomCallManager.shared.consumePending()
     }
 
-    Function("reportIncoming") { (callId: String, label: String) in
+    Function("reportIncoming") { (callId: String, label: String, audioId: String) in
       IntercomCallManager.shared.reportIncoming(callId: callId, label: label, event: "ringing")
+      let admin = UserDefaults.standard.string(forKey: "pw.intercom.adminUrl") ?? ""
+      if !audioId.isEmpty, let url = IntercomCallManager.bridgeAudioURL(admin: admin, audioId: audioId) {
+        IntercomBridgeAudio.shared.prepare(url: url)
+      }
     }
 
     Function("endCall") { (reason: String) in

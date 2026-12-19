@@ -38,10 +38,18 @@ function platformLabel(platform) {
     return null;
 }
 
+export function formatSessionIp(session) {
+    const lan = String(session?.lanIp || '').trim();
+    const pub = String(session?.publicIp || '').trim();
+    if (lan && pub && lan !== pub) return `${lan} · ${pub}`;
+    return lan || pub || '';
+}
+
 export function SessionHistoryRow({ session }) {
     const initial = (session.userName || '?')[0]?.toUpperCase();
     const duration = formatDuration(session.startedAt, session.lastSeen);
     const device = session.deviceName || platformLabel(session.platform) || 'Unknown device';
+    const ip = formatSessionIp(session);
 
     return (
         <View style={styles.row}>
@@ -58,6 +66,11 @@ export function SessionHistoryRow({ session }) {
                         {device}
                     </Text>
                 </View>
+                {!!ip && (
+                    <Text style={styles.ip} numberOfLines={1} disableTranslation>
+                        {ip}
+                    </Text>
+                )}
             </View>
             <View style={styles.rightCol}>
                 {session.isActive ? (
@@ -229,6 +242,12 @@ const styles = StyleSheet.create({
         color: 'rgba(237,237,245,0.45)',
         fontSize: 12,
         fontFamily: CF.regular,
+    },
+    ip: {
+        color: 'rgba(237,237,245,0.38)',
+        fontSize: 11,
+        fontFamily: CF.regular,
+        marginTop: 3,
     },
     rightCol: {
         alignItems: 'flex-end',

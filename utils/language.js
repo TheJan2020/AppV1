@@ -4,6 +4,7 @@
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
 import { getLanguage, setLanguageValue } from './languageStore';
 
 const LANG_KEY = 'app_language';
@@ -47,6 +48,11 @@ async function applyDirection(lang, { reload }) {
         if (marker === lang) return false;
     }
     await AsyncStorage.setItem(RTL_MARKER, lang);
+    // Android writes the RTL flag asynchronously. Reloading immediately
+    // restarts JS before the flag is saved, so the layout stays left-to-right.
+    if (Platform.OS === 'android') {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+    }
     const reloaded = await reloadApp();
     return !reloaded;
 }
@@ -78,6 +84,21 @@ export async function setAppLanguage(next) {
             // Still switch for this session if storage fails.
         }
         setLanguageValue(lang);
+        if (Platform.OS === 'android') {
+            // iPhone's reload restarts at the logo. Android reload stays on
+            // the current screen, so play the same splash, then open home.
+            const { I18nManager } = require('react-native');
+            I18nManager.allowRTL(true);
+            I18nManager.forceRTL(lang === 'ar');
+            try {
+                await AsyncStorage.setItem(RTL_MARKER, lang);
+            } catch {
+                // Direction still follows the saved language on the next launch.
+            }
+            const { router } = require('expo-router');
+            router.replace('/');
+            return;
+        }
         const needsManualRestart = await applyDirection(lang, { reload: true });
         if (needsManualRestart) {
             const { Alert } = require('react-native');

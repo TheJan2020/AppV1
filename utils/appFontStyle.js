@@ -61,6 +61,8 @@ export function resolveAppFontStyle(style, keepEnglish = false) {
     if (arabic) {
         if (next.textAlign === 'left') next.textAlign = 'right';
         else if (next.textAlign === 'right') next.textAlign = 'left';
+        // Tracked English labels look broken once they are Arabic.
+        if (next.letterSpacing > 0) next.letterSpacing = 0;
     }
     return next;
 }

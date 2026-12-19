@@ -1,6 +1,7 @@
 import { memo, useMemo } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
-import { ChevronRight, Lightbulb, Snowflake, Lock, LockOpen } from 'lucide-react-native';
+import { isArabicLayout } from '../../utils/layoutDirection';
+import { ChevronLeft, ChevronRight, Lightbulb, Snowflake, Lock, LockOpen } from 'lucide-react-native';
 import { accessStatusDots, partitionDoorAccess } from '../../utils/haHouseDevices';
 
 /**
@@ -62,7 +63,9 @@ function StatusBadges({
                     ))}
                 </View>
 
-                <ChevronRight size={16} color="rgba(237,237,245,0.35)" />
+                {isArabicLayout()
+                    ? <ChevronLeft size={16} color="rgba(237,237,245,0.35)" />
+                    : <ChevronRight size={16} color="rgba(237,237,245,0.35)" />}
             </TouchableOpacity>
 
             <View style={styles.countsRow}>

@@ -12,7 +12,6 @@ import { Colors } from '../constants/Colors';
 const MIN_SPLASH_MS = 2000;
 // Intercom disabled for now.
 // const INTERCOM_SPLASH_MS = 400;
-// let openedFromIntercom = false;
 
 async function readSplashSession() {
     const [isLoggedIn, activeProfileId, profiles, userJson, mirror] = await Promise.all([
@@ -54,8 +53,8 @@ export default function Splash() {
         let timer;
         let cancelled = false;
         (async () => {
-            const ms = MIN_SPLASH_MS;
-            // Intercom disabled for now — do not shorten the splash for a door call.
+            let ms = MIN_SPLASH_MS;
+            // Intercom disabled for now — splash no longer checks native/VoIP pending calls.
             // try {
             //     const Constants = require('expo-constants').default;
             //     const isExpoGo = Constants.appOwnership === 'expo'
@@ -68,7 +67,6 @@ export default function Splash() {
             //             nativePending = !!require('../modules/expo-intercom-call').default.hasPending();
             //         } catch { /* Expo Go / old binary */ }
             //         if (nativePending || last?.notification?.request?.content?.data?.type === 'intercom') {
-            //             openedFromIntercom = true;
             //             ms = INTERCOM_SPLASH_MS;
             //         }
             //     }
@@ -137,14 +135,6 @@ export default function Splash() {
                     name: user.name || '',
                     profileId,
                 }).catch(() => {});
-                // Intercom disabled for now — always preload the home snapshot.
-                // const pendingCall = (() => {
-                //     try {
-                //         return !!require('../modules/expo-intercom-call').default.hasPending();
-                //     } catch {
-                //         return false;
-                //     }
-                // })();
                 await preloadDashboardSnapshot(profileId, { haUrl: cfg.url });
                 if (cancelled) return;
                 navigationTarget.current = {

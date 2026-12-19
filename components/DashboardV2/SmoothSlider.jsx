@@ -4,7 +4,7 @@
  * Live % uses a tiny isolated child — no parent re-renders during pan.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, Platform } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
     useSharedValue,
@@ -73,6 +73,11 @@ export default function SmoothSlider({
     const onDragStartRef = useRef(onDragStart);
     const onDragEndRef = useRef(onDragEnd);
     const disabledRef = useSharedValue(disabled || loading ? 1 : 0);
+    const androidRef = useSharedValue(Platform.OS === 'android' ? 1 : 0);
+    const phase = useSharedValue(0);
+    const sent = useSharedValue(0);
+    const downX = useSharedValue(0);
+    const downY = useSharedValue(0);
 
     onChangeRef.current = onChange;
     onReleaseRef.current = onRelease;
@@ -123,14 +128,43 @@ export default function SmoothSlider({
                 state.fail();
                 return;
             }
-            const thumbX = clamp((raw.value / max) * w - thumbSize / 2, 0, w - thumbSize);
             const touch = e.allTouches[0];
             const tx = trackReady.value ? touch.absoluteX - trackPageX.value : touch.x;
+            if (androidRef.value) {
+                // Do not move the value yet. A downward swipe must still scroll.
+                phase.value = 0;
+                sent.value = 0;
+                downX.value = tx;
+                downY.value = touch.y;
+                startRaw.value = raw.value;
+                return;
+            }
+            const thumbX = clamp((raw.value / max) * w - thumbSize / 2, 0, w - thumbSize);
             if (tx >= thumbX - THUMB_HIT_PAD && tx <= thumbX + thumbSize + THUMB_HIT_PAD) {
                 startRaw.value = raw.value;
                 state.activate();
             } else {
                 state.fail();
+            }
+        })
+        .onTouchesMove((e, state) => {
+            'worklet';
+            if (!androidRef.value || phase.value !== 0) return;
+            const touch = e.allTouches[0];
+            if (!touch) return;
+            const tx = trackReady.value ? touch.absoluteX - trackPageX.value : touch.x;
+            const dx = tx - downX.value;
+            const dy = touch.y - downY.value;
+            if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+                phase.value = 2;
+                state.fail();
+                return;
+            }
+            if (Math.abs(dx) > 8 && Math.abs(dx) >= Math.abs(dy)) {
+                phase.value = 1;
+                originX.value = touch.absoluteX;
+                startRaw.value = raw.value;
+                state.activate();
             }
         })
         .onBegin((e) => {
@@ -155,6 +189,13 @@ export default function SmoothSlider({
         .onEnd(() => {
             'worklet';
             dragActive.value = 0;
+            if (androidRef.value && phase.value !== 1) {
+                runOnJS(endDrag)();
+                return;
+            }
+            if (sent.value === 1) return;
+            sent.value = 1;
+            phase.value = 2;
             const rounded = Math.round(raw.value);
             runOnJS(endDrag)();
             runOnJS(finishDrag)(rounded);
@@ -162,6 +203,14 @@ export default function SmoothSlider({
         .onFinalize(() => {
             'worklet';
             dragActive.value = 0;
+            // Android sometimes ends a finished drag here and skips onEnd.
+            if (androidRef.value && phase.value === 1 && sent.value === 0) {
+                sent.value = 1;
+                phase.value = 2;
+                const rounded = Math.round(raw.value);
+                runOnJS(finishDrag)(rounded);
+                return;
+            }
             runOnJS(endDrag)();
         });
 

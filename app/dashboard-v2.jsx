@@ -14,7 +14,7 @@ import AlertNotificationModal from '../components/DashboardV2/AlertNotificationM
 import SecurityAlertModal from '../components/DashboardV2/SecurityAlertModal';
 
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, AppState, Alert, Modal, TextInput, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, AppState, Alert, Modal, TextInput, ActivityIndicator, Platform } from 'react-native';
 import HomeCameraStrip from '../components/DashboardV2/HomeCameraStrip';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
@@ -23,17 +23,20 @@ import AccountSwitcherModal from '../components/DashboardV2/AccountSwitcherModal
 import StatusBadges from '../components/DashboardV2/StatusBadges';
 import ActiveUsersSheetModal from '../components/DashboardV2/ActiveUsersSheetModal';
 import { useActiveUsers } from '../hooks/useActiveUsers';
+import useCoalescedValue from '../hooks/useCoalescedValue';
 import LocksModal from '../components/DashboardV2/LocksModal';
 import DevicesToggleModal from '../components/DashboardV2/DevicesToggleModal';
 import SettingsView from '../components/DashboardV2/SettingsView';
 import { HAService } from '../services/ha';
-import { Stack, useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
+import { Stack, useRouter, useLocalSearchParams, useFocusEffect, useIsFocused } from 'expo-router';
 import { ensureAccountsMigrated } from '../services/accounts';
 import * as Haptics from 'expo-haptics';
 import NetworkModal from '../components/DashboardV2/NetworkModal';
 import QuickScenes from '../components/DashboardV2/QuickScenes';
 import DraggableRoomList from '../components/DashboardV2/DraggableRoomList';
 import RoomsList from '../components/DashboardV2/RoomsList';
+import { formatFloorLabel } from '../utils/floorLabel';
+import { leadingEdge, leadingPadding } from '../utils/layoutDirection';
 import CamerasList from '../components/DashboardV2/CamerasList';
 import FrigateEventsFeed from '../components/DashboardV2/FrigateEventsFeed';
 import { buildEntityMap } from '../components/DashboardV2/CameraSensorOverlay';
@@ -51,7 +54,7 @@ import { startHeartbeat, stopHeartbeat, updateAppState } from '../services/heart
 import { getRoomEntities, getEntityIdsForAreaIds, explicitVisibilityRows } from '../utils/roomHelpers';
 import { haEntityDisplayName } from '../utils/haEntityName';
 import { isClimatePoweredOn, collectRoomClimatesForModal } from '../utils/acPowerSwitch';
-import { isCoverUiOpen } from '../utils/coverWindows';
+import { isCoverUiOpen, setCoverHideEndMotion } from '../utils/coverWindows';
 import {
     countActiveCountableLights,
     filterCountableLights,
@@ -82,7 +85,7 @@ import {
 } from '../services/appRole';
 import { fetchBackendHaSnapshot, applyBackendHaSnapshot, fetchLockStates, mergeEntitySlice, mergeRegistryAreaStamps } from '../services/haBackendCache';
 import { setRoomPageBootstrap, clearRoomPageBootstrap } from '../utils/roomPageBootstrap';
-import { applyHaStateChangedEvent, applyClimateServiceToEntity } from '../utils/haEntityMerge';
+import { applyHaStateChangedEvent, applyClimateServiceToEntity, applyLightServiceToEntity, foldHaStateEvents, pushHaEvent, rememberLightCommand } from '../utils/haEntityMerge';
 import { HA_STATUS, ADMIN_STATUS, isBadEntityState } from '../utils/haEntityHealth';
 import { useHaSystemHealth } from '../hooks/useHaSystemHealth';
 import HaSystemBanner from '../components/DashboardV2/HaSystemBanner';
@@ -116,6 +119,8 @@ import {
     verifyEnableCameras as verifyEnableCamerasApi,
 } from '../services/cameraVisibility';
 
+const EMPTY_CAMERA_SENSORS = {};
+
 export default function DashboardV2() {
     const router = useRouter();
     const { userName: userNameParam, userId: userIdParam, switchKey: switchKeyParam } = useLocalSearchParams();
@@ -123,8 +128,13 @@ export default function DashboardV2() {
     const userId = Array.isArray(userIdParam) ? userIdParam[0] : userIdParam;
     const switchKey = Array.isArray(switchKeyParam) ? switchKeyParam[0] : switchKeyParam;
     const { isTablet, isLandscape, columns } = useDeviceType();
-    const homeColumns = isTablet ? 4 : 2;
     const homeRoomColumns = isTablet ? 6 : 2;
+    // Phones stay portrait. Android landscape is the tablet.
+    const androidTabletLayout = Platform.OS === 'android' && (isLandscape || isTablet);
+    const androidRoomColumns = isLandscape ? 3 : 2;
+    const androidHomeRoomColumns = isLandscape ? 6 : 2;
+    const homeColumns = (isTablet || androidTabletLayout) ? 4 : 2;
+    const cameraColumns = (isTablet || androidTabletLayout) ? (isLandscape ? 3 : 2) : 2;
 
     const bootProf = peekBootProfile();
     const [bootReady, setBootReady] = useState(() => !!(peekDashboardSnapshot() || bootProf));
@@ -148,6 +158,14 @@ export default function DashboardV2() {
     const homeKeyRef = useRef(`${bootProf?.profileId || ''}::${toHaHttpUrl(bootProf?.url || '').replace(/\/+$/, '').toLowerCase()}`);
     const haLiveRef = useRef(false);
     const haConnectGenRef = useRef(0);
+    const dashboardFocusedRef = useRef(true);
+    const androidFlushDelayRef = useRef(200);
+    const androidUnfocusedDelayRef = useRef(1000);
+    androidFlushDelayRef.current = isTablet ? 500 : 200;
+    androidUnfocusedDelayRef.current = isTablet ? 1500 : 1000;
+    const pendingEntityEventsRef = useRef(new Map());
+    const entityFlushRef = useRef(null);
+    const flushEntityBatchRef = useRef(() => {});
     const saveTimerRef = useRef(null);
     /**
      * Guards against overlapping loadConnectionConfig() calls. Account switching
@@ -165,6 +183,53 @@ export default function DashboardV2() {
     const snapshotRef = useRef(null);
 
     const [entities, setEntities] = useState(() => bootValue('entities', []));
+    // Room cards rebuild from every HA tick. On Android that redraws the
+    // tablet grid several times a second. iOS still uses each tick.
+    const entitiesForHomeStats = useCoalescedValue(
+        entities,
+        Platform.OS === 'android' ? (isTablet ? 1200 : 700) : 0,
+    );
+    // Locks, garages, and door scripts stay live. Temperature and light
+    // chatter should not rebuild those pills.
+    const homeDeviceKey = useMemo(() => {
+        let key = '';
+        for (let i = 0; i < entities.length; i++) {
+            const e = entities[i];
+            const id = e?.entity_id || '';
+            const doorSensor = id.startsWith('binary_sensor.')
+                && (id.includes('door') || id.includes('contact') || id.includes('window') || id.includes('lock'));
+            if (!id.startsWith('lock.') && !id.startsWith('cover.') && !id.startsWith('script.') && !doorSensor) continue;
+            key += id + '\0' + (e.state || '') + '\0' + (e.attributes?.current_position ?? '') + '\n';
+        }
+        return key;
+    }, [entities]);
+    const screenFocused = useIsFocused();
+    dashboardFocusedRef.current = screenFocused;
+    flushEntityBatchRef.current = () => {
+        if (entityFlushRef.current) {
+            clearTimeout(entityFlushRef.current);
+            entityFlushRef.current = null;
+        }
+        const batch = pendingEntityEventsRef.current;
+        if (!batch.size) return;
+        pendingEntityEventsRef.current = new Map();
+        setEntities((prev) => {
+            let next = prev;
+            batch.forEach((events) => {
+                const state = events?.[events.length - 1]?.new_state;
+                if (!state?.entity_id) return;
+                const index = next.findIndex((e) => e.entity_id === state.entity_id);
+                if (next === prev) next = prev.slice();
+                if (index !== -1) next[index] = foldHaStateEvents(next[index], events);
+                else next.push(foldHaStateEvents(null, events));
+            });
+            return next;
+        });
+    };
+    useEffect(() => {
+        if (Platform.OS !== 'android' || !screenFocused) return;
+        flushEntityBatchRef.current();
+    }, [screenFocused]);
     const [cityName, setCityName] = useState(() => bootValue('cityName', 'Home'));
     const [badgeConfig, setBadgeConfig] = useState(() => bootValue('badgeConfig', null));
     const [currentFloor, setCurrentFloor] = useState(null);
@@ -633,7 +698,7 @@ export default function DashboardV2() {
                 id: e.entity_id,
                 label: e.attributes?.friendly_name || e.entity_id,
             }));
-    }, [entities, allowedQuickScenes]);
+    }, [entitiesForHomeStats, allowedQuickScenes]);
 
     useEffect(() => {
         fetchMappings();
@@ -684,6 +749,7 @@ export default function DashboardV2() {
                 .then(res => res.json())
                 .then(data => {
                     setBadgeConfig((prev) => mergeIncomingBadgeConfig(prev, data));
+                    setCoverHideEndMotion(data?.cover_hide_end_motion);
                     locksArmedRef.current = !!data?.locks_armed;
                     const homeAccess = readHomeAccessFromConfig(data);
                     if (homeAccess.locks !== undefined) setSelectedLockIds(homeAccess.locks);
@@ -882,18 +948,34 @@ export default function DashboardV2() {
                     if (!newState) return; // Ignore deletions or null states
 
                     const entityId = newState.entity_id;
+                    const eventData = data.event.data;
 
-                    // Immediately apply entity state update — no batching delay
-                    setEntities(prev => {
-                        const index = prev.findIndex(e => e.entity_id === newState.entity_id);
-                        if (index !== -1) {
-                            const next = [...prev];
-                            const prevEntity = prev[index];
-                            next[index] = applyHaStateChangedEvent(prevEntity, data.event.data);
-                            return next;
-                        }
-                        return [...prev, newState];
-                    });
+                    // iPhone applies each change immediately. Android groups a
+                    // burst into one redraw, and slows that further while a
+                    // room screen is open on top of home.
+                    if (Platform.OS !== 'android') {
+                        setEntities(prev => {
+                            const index = prev.findIndex(e => e.entity_id === entityId);
+                            if (index !== -1) {
+                                const next = [...prev];
+                                next[index] = applyHaStateChangedEvent(prev[index], eventData);
+                                return next;
+                            }
+                            return [...prev, newState];
+                        });
+                        return;
+                    }
+                    pushHaEvent(pendingEntityEventsRef.current, eventData);
+                    // A room is open on top. Keep the events, but do not rebuild
+                    // the home screen until the user comes back to it.
+                    if (!dashboardFocusedRef.current) return;
+                    if (entityFlushRef.current) return;
+                    const delay = dashboardFocusedRef.current
+                        ? androidFlushDelayRef.current
+                        : androidUnfocusedDelayRef.current;
+                    entityFlushRef.current = setTimeout(() => {
+                        flushEntityBatchRef.current();
+                    }, delay);
                 }
             });
         } else {
@@ -929,6 +1011,11 @@ export default function DashboardV2() {
         return () => {
             clearTimeout(configTimer);
             configAbort.abort();
+            if (entityFlushRef.current) {
+                clearTimeout(entityFlushRef.current);
+                entityFlushRef.current = null;
+            }
+            pendingEntityEventsRef.current = new Map();
             haConnectGenRef.current += 1;
             if (service.current) {
                 if (service.current.disconnect) {
@@ -999,7 +1086,16 @@ export default function DashboardV2() {
             .filter(e => {
                 if (!e.entity_id.startsWith('cover.')) return false;
                 const dc = e.attributes?.device_class;
-                return (dc === 'garage' || dc === 'shutter') && e.state === 'open';
+                if (dc !== 'garage' && dc !== 'shutter') return false;
+                const backward = coverMappings.some((m) => m.entity_id === e.entity_id && m.coverDirection === 'backward');
+                const pos = e.attributes?.current_position;
+                if (backward && e.state === 'closed') return true;
+                if (!backward && e.state === 'closed') return false;
+                if (pos !== undefined && pos !== null && pos !== '') {
+                    const ui = backward ? 100 - Number(pos) : Number(pos);
+                    return ui >= 5;
+                }
+                return backward ? e.state === 'closing' : e.state === 'open' || e.state === 'opening';
             })
             .forEach(e => {
                 items.push({
@@ -1010,7 +1106,7 @@ export default function DashboardV2() {
             });
 
         return items;
-    }, [entities, resolveRoomName]);
+    }, [entities, resolveRoomName, coverMappings]);
 
     const [securityAlertDismissed, setSecurityAlertDismissed] = useState(false);
     const [securityAlertVisible, setSecurityAlertVisible] = useState(false);
@@ -1071,7 +1167,7 @@ export default function DashboardV2() {
     useEffect(() => {
         if (!pendingNotif || handledNotifRef.current) return;
         handledNotifRef.current = true;
-        // Intercom pushes disabled for now.
+        // Intercom disabled for now.
         // if (pendingNotif.type === 'intercom' || pendingNotif.data?.type === 'intercom') {
         //     if (pendingNotif.data?.event === 'answered') {
         //         const who = pendingNotif.data.answeredByName || pendingNotif.body || 'Someone';
@@ -1085,6 +1181,10 @@ export default function DashboardV2() {
         //     clearNotif();
         //     return;
         // }
+        if (pendingNotif.type === 'intercom' || pendingNotif.data?.type === 'intercom') {
+            clearNotif();
+            return;
+        }
         setAlertNotif(pendingNotif);
         clearNotif();
     }, [pendingNotif, clearNotif]);
@@ -1743,7 +1843,17 @@ export default function DashboardV2() {
             // user sees the change immediately without waiting for the HA event.
             const entityId = serviceData?.entity_id;
             if (entityId && typeof entityId === 'string') {
-                if (domain === 'climate') {
+                if (domain === 'light') {
+                    rememberLightCommand(entityId, serviceName, serviceData);
+                    pendingEntityEventsRef.current.delete(entityId);
+                    setEntities((prev) => {
+                        const index = prev.findIndex((e) => e.entity_id === entityId);
+                        if (index === -1) return prev;
+                        const next = [...prev];
+                        next[index] = applyLightServiceToEntity(prev[index], serviceName, serviceData);
+                        return next;
+                    });
+                } else if (domain === 'climate') {
                     setEntities((prev) =>
                         prev.map((e) =>
                             e.entity_id === entityId
@@ -1805,7 +1915,39 @@ export default function DashboardV2() {
         return Promise.resolve();
     }, [systemHealth.canControlHa]);
 
-    // Intercom door-unlock bridge disabled for now.
+    const callServiceRef = useRef(callService);
+    callServiceRef.current = callService;
+    const fetchMappingsRef = useRef(fetchMappings);
+    fetchMappingsRef.current = fetchMappings;
+    const onToggleLockStable = useCallback((entityId, state) => {
+        const isUnlocked = state === 'unlocked' || state === 'open';
+        callServiceRef.current('lock', isUnlocked ? 'lock' : 'unlock', { entity_id: entityId });
+    }, []);
+    const coverMappingsRef = useRef(coverMappings);
+    coverMappingsRef.current = coverMappings;
+    const onControlCoverStable = useCallback((entityId, action) => {
+        const mapping = (coverMappingsRef.current || []).find((m) => m.entity_id === entityId);
+        const backward = mapping?.coverDirection === 'backward';
+        const service = backward && action === 'open_cover'
+            ? 'close_cover'
+            : backward && action === 'close_cover'
+                ? 'open_cover'
+                : action;
+        callServiceRef.current('cover', service, { entity_id: entityId });
+    }, []);
+    const onOpenDoorStable = useCallback((entityId) => {
+        callServiceRef.current('script', 'turn_on', { entity_id: entityId });
+    }, []);
+    const onHomeAccessSaved = useCallback(() => {
+        fetchMappingsRef.current?.();
+    }, []);
+    const onQuickScenesUpdated = useCallback((ids) => {
+        setAllowedQuickScenes(ids);
+    }, []);
+    const openAccountSwitcher = useCallback(() => setShowAccountSwitcher(true), []);
+    const openActiveUsers = useCallback(() => setShowActiveUsers(true), []);
+
+    // Intercom disabled for now.
     // useEffect(() => {
     //     setIntercomUnlockService(callService);
     //     return () => setIntercomUnlockService(null);
@@ -1881,6 +2023,17 @@ export default function DashboardV2() {
         router,
         ensureSensorMappings,
     ]);
+
+    const roomPressRef = useRef(handleRoomPress);
+    roomPressRef.current = handleRoomPress;
+    const stableRoomPress = useCallback((room) => {
+        roomPressRef.current?.(room);
+    }, []);
+    const openRoomsTab = useCallback(() => setActiveTab('rooms'), []);
+    const openCctvTab = useCallback(() => setActiveTab('cctv'), []);
+    const onHomeCamerasUpdated = useCallback((ids) => {
+        setUserHomeCameras(Array.isArray(ids) ? ids : []);
+    }, []);
 
     const handleTabPress = useCallback((tabId) => {
         const permissionId = tabId === 'ai' ? 'butler' : tabId;
@@ -2063,7 +2216,7 @@ export default function DashboardV2() {
         registryAreas,
         registryDevices,
         registryEntities,
-        entities,
+        entitiesForHomeStats,
         sensorMappings,
         coverMappings,
         mediaMappings,
@@ -2186,7 +2339,10 @@ export default function DashboardV2() {
         });
     };
 
-    const sidebarPadding = isLandscape ? { paddingLeft: 80 } : {};
+    // iPhone and iPad keep the existing inset. Android landscape gets one
+    // content column past the sidebar so titles are not drawn underneath it.
+    const sidebarPadding = isLandscape && Platform.OS !== 'android' ? leadingPadding(80) : {};
+    const androidSidebarInset = Platform.OS === 'android' && isLandscape ? 88 : 0;
 
     const availableFloors = useMemo(() =>
         registryFloors.sort((a, b) => (a.level || 0) - (b.level || 0)),
@@ -2206,16 +2362,20 @@ export default function DashboardV2() {
 
     const doorSensors = useMemo(
         () => lockModalContactSensors(entities, sensorMappings),
-        [entities, sensorMappings],
+        [homeDeviceKey, sensorMappings],
     );
-    const doorOpeners = useMemo(() => doorOpenScripts(entities), [entities]);
+    const doorOpeners = useMemo(() => doorOpenScripts(entities), [homeDeviceKey]);
 
     const homeLocks = useMemo(() => filterHomeLocks(entities, {
         selectedLockIds,
         registryEntities,
         registryDevices,
         selectedAreaIds: (badgeConfig?.selected_areas || []).map((a) => a?.area_id).filter(Boolean),
-    }), [entities, selectedLockIds, registryEntities, registryDevices, badgeConfig?.selected_areas]);
+    }), [homeDeviceKey, selectedLockIds, registryEntities, registryDevices, badgeConfig?.selected_areas]);
+    const lockEntities = useMemo(
+        () => entities.filter((e) => e.entity_id?.startsWith('lock.')),
+        [homeDeviceKey],
+    );
 
     // Garage door covers for home screen (global, not per-room) — shutters now live inside room curtains
     const homeCovers = useMemo(() => {
@@ -2231,15 +2391,22 @@ export default function DashboardV2() {
                 const stateObj = entities.find(e => e.entity_id === m.entity_id);
                 if (!stateObj) return null;
                 const position = stateObj.attributes?.current_position ?? null;
+                const backward = m.coverDirection === 'backward';
                 // Use position if available (more reliable than state string)
                 // < 5% open  → treat as closed  (nearly fully closed)
                 // >= 5% open → treat as open
-                // Fall back to state string if position not reported
+                // Backward flips Home Assistant open and closed.
                 let isOpen;
-                if (position !== null) {
-                    isOpen = position >= 5;
+                if (backward && stateObj.state === 'closed') {
+                    isOpen = true;
+                } else if (!backward && stateObj.state === 'closed') {
+                    isOpen = false;
+                } else if (position !== null) {
+                    const ui = backward ? 100 - Number(position) : Number(position);
+                    isOpen = ui >= 5;
                 } else {
-                    isOpen = stateObj.state === 'open' || stateObj.state === 'opening';
+                    const haOpen = stateObj.state === 'open' || stateObj.state === 'opening';
+                    isOpen = backward ? stateObj.state === 'closing' : haOpen;
                 }
                 const reg = registryEntities.find((row) => row.entity_id === m.entity_id);
                 const device = reg?.device_id
@@ -2257,14 +2424,14 @@ export default function DashboardV2() {
                     state: stateObj.state,
                     position,
                     isOpen,
-                    isOpening: stateObj.state === 'opening',
-                    isClosing: stateObj.state === 'closing',
+                    isOpening: backward ? stateObj.state === 'closing' : stateObj.state === 'opening',
+                    isClosing: backward ? stateObj.state === 'opening' : stateObj.state === 'closing',
                     garageDurationMs: m.garageDuration ? m.garageDuration * 1000 : 20000,
                     garageOpenStyle: m.garageOpenStyle === 'middle' ? 'middle' : 'up',
                 };
             })
             .filter(Boolean);
-    }, [coverMappings, entities, selectedCoverIds, registryEntities, registryDevices]);
+    }, [coverMappings, homeDeviceKey, selectedCoverIds, registryEntities, registryDevices]);
 
     if (!bootReady) {
         return (
@@ -2360,6 +2527,7 @@ export default function DashboardV2() {
                     registryEntities={registryEntities}
                     lightMappings={lightMappings}
                     adminUrl={connectionConfig.adminUrl}
+                    adaptiveLightingEnabled={badgeConfig?.adaptive_lighting_enabled === true}
                     onClose={() => setDevicesToggleVisible(false)}
                     onToggle={callService}
                 />
@@ -2394,8 +2562,12 @@ export default function DashboardV2() {
                 showHistory={isHaOwner}
             />
 
+            <View style={androidSidebarInset ? [{ flex: 1 }, leadingPadding(androidSidebarInset)] : { flex: 1 }}>
             {/* ===== HOME TAB ===== */}
-            <View style={[{ flex: 1 }, activeTab !== 'home' && activeTab !== 'ai' && { display: 'none' }]}>
+            <View
+                style={[{ flex: 1 }, activeTab !== 'home' && activeTab !== 'ai' && { display: 'none' }]}
+                pointerEvents={activeTab === 'ai' ? 'none' : 'auto'}
+            >
                 <ScrollView contentContainerStyle={[styles.content, isLandscape && sidebarPadding]}>
                     <HeaderV2
                         weather={weather}
@@ -2405,18 +2577,18 @@ export default function DashboardV2() {
                         indoorTemp={indoorTemp}
                         onBellPress={handleBellPress}
                         unreadCount={notifUnread}
-                        onUserPress={() => setShowAccountSwitcher(true)}
+                        onUserPress={openAccountSwitcher}
                         activeUsersCount={activeUsers.length}
-                        onActiveUsersPress={showFamily ? () => setShowActiveUsers(true) : undefined}
+                        onActiveUsersPress={showFamily ? openActiveUsers : undefined}
                         loadHint={loadHint}
                     />
                     <StatusBadges
                         lightsOn={lightsOn}
                         acOn={acOn}
                         onPress={handleBadgePress}
-                        locks={entities.filter((e) => e.entity_id?.startsWith('lock.'))}
+                        locks={lockEntities}
                         lockPassageConfigs={lockPassageConfigs}
-                        entities={entities}
+                        entities={entitiesForHomeStats}
                         doorSensors={doorSensors}
                         doorOpeners={doorOpeners}
                     />
@@ -2426,7 +2598,7 @@ export default function DashboardV2() {
                         scenes={quickScenesData}
                         onScenePress={handleScenePress}
                         adminUrl={connectionConfig?.adminUrl}
-                        onScenesUpdated={(ids) => { setAllowedQuickScenes(ids); }}
+                        onScenesUpdated={onQuickScenesUpdated}
                         columns={homeColumns}
                     />
 
@@ -2435,33 +2607,28 @@ export default function DashboardV2() {
                         locks={homeLocks}
                         covers={homeCovers}
                         columns={homeColumns}
-                        allLockEntities={entities.filter(e => e.entity_id.startsWith('lock.'))}
-                        haEntities={entities}
+                        allLockEntities={lockEntities}
+                        haEntities={entitiesForHomeStats}
                         lockPassageConfigs={lockPassageConfigs}
                         adminUrl={connectionConfig.adminUrl}
                         haToken={connectionConfig.token}
-                        onConfigSaved={fetchMappings}
+                        onConfigSaved={onHomeAccessSaved}
                         doorOpeners={doorOpeners}
                         doorSensors={doorSensors}
-                        onOpenDoor={(entityId) => callService('script', 'turn_on', { entity_id: entityId })}
-                        onToggleLock={(entityId, state) => {
-                            const isUnlocked = state === 'unlocked' || state === 'open';
-                            callService('lock', isUnlocked ? 'lock' : 'unlock', { entity_id: entityId });
-                        }}
-                        onControlCover={(entityId, action) => {
-                            callService('cover', action, { entity_id: entityId });
-                        }}
+                        onOpenDoor={onOpenDoorStable}
+                        onToggleLock={onToggleLockStable}
+                        onControlCover={onControlCoverStable}
                     />
 
                     <RoomsList
                         rooms={roomsWithCounts}
                         registryEntities={registryEntities}
                         registryDevices={registryDevices}
-                        allEntities={entities}
-                        onRoomPress={handleRoomPress}
-                        onAllRoomsPress={() => setActiveTab('rooms')}
-                        layout={isTablet ? 'tablet-home' : 'horizontal'}
-                        columns={homeRoomColumns}
+                        allEntities={entitiesForHomeStats}
+                        onRoomPress={stableRoomPress}
+                        onAllRoomsPress={openRoomsTab}
+                        layout={androidTabletLayout || isTablet ? 'tablet-home' : 'horizontal'}
+                        columns={androidTabletLayout ? androidHomeRoomColumns : homeRoomColumns}
                         tabletPreviewCount={6}
                         haUrl={haHttpUrl}
                         haToken={connectionConfig.token}
@@ -2474,7 +2641,7 @@ export default function DashboardV2() {
                         selectedCameraNames={homeCameraIds}
                         frigateService={frigateService.current}
                         onCameraPress={handleFrigateCameraPress}
-                        onAllCamerasPress={() => setActiveTab('cctv')}
+                        onAllCamerasPress={openCctvTab}
                         adminUrl={connectionConfig.adminUrl}
                         canEdit
                         availableCameras={displayCameras}
@@ -2482,13 +2649,11 @@ export default function DashboardV2() {
                         userId={userId}
                         username={userName}
                         selectionStorageKey={`home_cameras:${profileIdRef.current || ''}:${userId || userName || 'user'}`}
-                        onCamerasUpdated={(ids) => {
-                            setUserHomeCameras(Array.isArray(ids) ? ids : []);
-                        }}
-                        cameraSensors={badgeConfig?.camera_sensors || {}}
-                        haEntities={entities}
-                        columns={isTablet ? 2 : 2}
-                        live={activeTab === 'home' && !showFrigateModal}
+                        onCamerasUpdated={onHomeCamerasUpdated}
+                        cameraSensors={badgeConfig?.camera_sensors || EMPTY_CAMERA_SENSORS}
+                        haEntities={entitiesForHomeStats}
+                        columns={cameraColumns}
+                        live={activeTab === 'home' && !showFrigateModal && (Platform.OS !== 'android' || screenFocused)}
                     />
                     ) : null}
                 </ScrollView>
@@ -2496,6 +2661,7 @@ export default function DashboardV2() {
 
             {/* ===== ROOMS TAB ===== */}
             <View style={[{ flex: 1 }, activeTab !== 'rooms' && { display: 'none' }]}>
+                {Platform.OS !== 'android' || activeTab === 'rooms' ? (
                 <ScrollView
                         style={{ flex: 1 }}
                         contentContainerStyle={[styles.content, { marginTop: 60, paddingBottom: 120 }, isLandscape && sidebarPadding]}
@@ -2544,7 +2710,7 @@ export default function DashboardV2() {
                                                     color: selectedFloor === floor.floor_id ? 'white' : 'rgba(255,255,255,0.6)',
                                                     fontWeight: '600'
                                                 }}>
-                                                    {floor.name ? floor.name.toUpperCase() : floor.floor_id.toUpperCase()}
+                                                    {formatFloorLabel(floor.name || floor.floor_id, { expand: androidTabletLayout })}
                                                 </Text>
                                             </TouchableOpacity>
                                         ))}
@@ -2555,10 +2721,10 @@ export default function DashboardV2() {
                                     rooms={filteredRooms}
                                     registryEntities={registryEntities}
                                     registryDevices={registryDevices}
-                                    allEntities={entities}
-                                    onRoomPress={handleRoomPress}
+                                    allEntities={entitiesForHomeStats}
+                                    onRoomPress={stableRoomPress}
                                     layout="grid"
-                                    columns={columns}
+                                    columns={androidTabletLayout ? androidRoomColumns : columns}
                                     haUrl={haHttpUrl}
                                     haToken={connectionConfig.token}
                                     sensorMappings={sensorMappings}
@@ -2566,11 +2732,12 @@ export default function DashboardV2() {
                             </>
                         )}
                     </ScrollView>
+                ) : null}
             </View>
 
             {/* ===== CCTV TAB — WebViews only rendered when active (too heavy to keep in background) ===== */}
             <View style={[{ flex: 1 }, activeTab !== 'cctv' && { display: 'none' }]}>
-                {!camerasGloballyEnabled ? (
+                {Platform.OS === 'android' && activeTab !== 'cctv' ? null : !camerasGloballyEnabled ? (
                     <View style={{ flex: 1, marginTop: 60, paddingHorizontal: 20 }}>
                         <View style={[styles.cctvToggleRow, { paddingHorizontal: 0 }]}>
                             <Text style={styles.cctvSectionTitle}>Surveillance</Text>
@@ -2629,7 +2796,7 @@ export default function DashboardV2() {
                 ) : (
                     <View style={{ flex: 1, marginTop: 60 }}>
                         <View style={styles.cctvToggleRow}>
-                            <Text style={styles.cctvSectionTitle} numberOfLines={1}>Surveillance</Text>
+                            <Text style={styles.cctvSectionTitle}>Surveillance</Text>
                             <View style={styles.cctvToggleWrap}>
                                 <View style={styles.cctvToggle}>
                                     <TouchableOpacity
@@ -2681,7 +2848,8 @@ export default function DashboardV2() {
                                 service={frigateService.current}
                                 mediaBase={`${connectionConfig.adminUrl || ''}|${connectionConfig.url || ''}|${mediaEpoch}`}
                                 onCameraPress={handleFrigateCameraPress}
-                                columns={columns}
+                                columns={isTablet || androidTabletLayout ? cameraColumns : columns}
+                                uniform={isTablet || androidTabletLayout}
                                 cameraSensors={badgeConfig?.camera_sensors || {}}
                                 entityMap={haEntityMap}
                                 active={activeTab === 'cctv' && cctvView === 'cameras' && !showFrigateModal}
@@ -2783,6 +2951,7 @@ export default function DashboardV2() {
                     onEntitiesChanged={refreshEntityRefs}
                 /> : null}
             </View>
+            </View>
 
             {isLandscape ? (
                 <TabletSidebar activeTab={activeTab} onTabPress={handleTabPress} allowedTabs={allowedScreens} rolesLoading={rolesLoading} />
@@ -2798,7 +2967,11 @@ export default function DashboardV2() {
 
             {activeTab === 'ai' ? (
                 <View
-                    style={[StyleSheet.absoluteFill, styles.butlerOverlay]}
+                    style={[
+                        StyleSheet.absoluteFill,
+                        styles.butlerOverlay,
+                        androidSidebarInset ? leadingEdge(androidSidebarInset) : null,
+                    ]}
                     pointerEvents="auto"
                 >
                     <BrainView
@@ -2878,7 +3051,9 @@ const styles = StyleSheet.create({
         zIndex: 10050,
         elevation: 10050,
         overflow: 'hidden',
-        backgroundColor: 'transparent',
+        // A transparent elevated view does not receive taps on some Android
+        // tablets, so the home screen underneath keeps the touches.
+        backgroundColor: '#09091A',
     },
     background: {
         position: 'absolute',
@@ -2913,6 +3088,7 @@ const styles = StyleSheet.create({
     },
     cctvToggleRow: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
         justifyContent: 'space-between',
         alignItems: 'center',
         paddingHorizontal: 20,
@@ -2925,8 +3101,8 @@ const styles = StyleSheet.create({
         fontSize: 24,
         fontFamily: CF.bold,
         textAlign: 'left',
-        flex: 1,
-        flexShrink: 1,
+        flexShrink: 0,
+        maxWidth: '100%',
     },
     cctvToggleWrap: {
         flexShrink: 0,

@@ -509,22 +509,32 @@ export default function Login() {
                     return (incomingAdmin && admin === incomingAdmin) || (incomingHa && ha === incomingHa);
                 });
                 if (existingHome) {
+                    const refreshedHome = {
+                        ...existingHome,
+                        ...cleanedProfile,
+                        id: existingHome.id,
+                        name: existingHome.name || cleanedProfile.name,
+                    };
+                    const refreshedProfiles = newProfiles.map((p) => (
+                        p.id === existingHome.id ? refreshedHome : p
+                    ));
+                    await saveProfilesToStorage(refreshedProfiles);
                     Alert.alert(
                         'Home already saved',
                         'This dashboard is already in your profiles. Opening it so you can sign in.',
                     );
                     setEditingProfile(null);
                     setShowSettings(false);
-                    activeProfileIdRef.current = existingHome.id;
-                    setActiveProfileId(existingHome.id);
+                    activeProfileIdRef.current = refreshedHome.id;
+                    setActiveProfileId(refreshedHome.id);
                     if (!isAddAccount) {
-                        await SecureStore.setItemAsync(SETTINGS_KEY_ACTIVE_PROFILE, existingHome.id);
+                        await SecureStore.setItemAsync(SETTINGS_KEY_ACTIVE_PROFILE, refreshedHome.id);
                     }
-                    setHaUrl(existingHome.haUrl || '');
-                    setHaToken(existingHome.haToken || '');
-                    setAdminUrl(existingHome.adminUrl || '');
-                    haUrlRef.current = existingHome.haUrl || '';
-                    haTokenRef.current = existingHome.haToken || '';
+                    setHaUrl(refreshedHome.haUrl || '');
+                    setHaToken(refreshedHome.haToken || '');
+                    setAdminUrl(refreshedHome.adminUrl || '');
+                    haUrlRef.current = refreshedHome.haUrl || '';
+                    haTokenRef.current = refreshedHome.haToken || '';
                     setUsers([]);
                     setSelectedUser(null);
                     setUsername('');
@@ -718,11 +728,47 @@ export default function Login() {
         }
     };
 
+    const persistDashboardBootstrap = async (profileId, boot) => {
+        const nextToken = String(boot?.haToken || '').trim();
+        if (!profileId || !nextToken) return;
+        try {
+            const current = await loadHaProfiles();
+            let changed = false;
+            const next = current.map((p) => {
+                if (p.id !== profileId) return p;
+                const updated = {
+                    ...p,
+                    haToken: nextToken,
+                    haUrl: boot.haUrlLive || boot.haUrl || p.haUrl,
+                    haUrlLive: boot.haUrlLive || p.haUrlLive,
+                    haUrlLocal: boot.haUrlLocal || p.haUrlLocal,
+                    adminUrl: boot.adminUrl || p.adminUrl,
+                    adminUrlLive: boot.adminUrlLive || p.adminUrlLive,
+                    adminUrlLocal: boot.adminUrlLocal || p.adminUrlLocal,
+                };
+                if (
+                    updated.haToken !== p.haToken
+                    || updated.haUrl !== p.haUrl
+                    || updated.haUrlLive !== p.haUrlLive
+                    || updated.adminUrl !== p.adminUrl
+                ) {
+                    changed = true;
+                }
+                return updated;
+            });
+            if (!changed) return;
+            await saveHaProfiles(next);
+            setProfiles(next);
+        } catch (e) {
+            console.log('[Login] Could not save refreshed dashboard token:', e?.message || e);
+        }
+    };
+
     const fetchUsersFromHa = async (urlOverride, tokenOverride) => {
         const resolvedId = activeProfileIdRef.current || activeProfileId;
         const profile = profiles.find((p) => p.id === resolvedId);
-        const token = tokenOverride || haTokenRef.current || haToken;
-        const haUrls = uniqueHttpUrls(
+        let token = tokenOverride || haTokenRef.current || haToken;
+        let haUrls = uniqueHttpUrls(
             urlOverride,
             profile?.haUrlLive,
             haUrlRef.current,
@@ -732,13 +778,13 @@ export default function Login() {
         const dashboardUrl = toHaHttpBase(
             profile?.adminUrlLive || profile?.adminUrl || adminUrlRef.current || adminUrl,
         );
-        if ((!haUrls.length && !dashboardUrl) || !token) {
+        const dashboardLocal = toHaHttpBase(
+            profile?.adminUrlLocal || profile?.dashboardUrlLocal || '',
+        );
+        if (!haUrls.length && !dashboardUrl) {
             setUsers([]);
             setSelectedUser(null);
-            setUsersError(describeUsersFetchError(null, {
-                missingUrl: !haUrls.length && !dashboardUrl,
-                missingToken: !!(!token && (haUrls.length || dashboardUrl)),
-            }));
+            setUsersError(describeUsersFetchError(null, { missingUrl: true }));
             setLoadingUsers(false);
             return;
         }
@@ -749,6 +795,48 @@ export default function Login() {
         let lastErr = null;
         let mapped = [];
         let fromDashboard = false;
+
+        if (dashboardUrl || dashboardLocal) {
+            try {
+                const boot = await bootstrapHomeFromDashboard(
+                    dashboardUrl || dashboardLocal,
+                    dashboardLocal,
+                );
+                if (!stillCurrent()) return;
+                const bootToken = String(boot?.haToken || '').trim();
+                if (bootToken) {
+                    if (bootToken !== token) {
+                        console.log('[Login] Refreshed Home Assistant token from dashboard');
+                    }
+                    token = bootToken;
+                    haTokenRef.current = bootToken;
+                    setHaToken((prev) => (prev === bootToken ? prev : bootToken));
+                    const bootHaUrl = toHaHttpBase(boot.haUrlLive || boot.haUrl || '');
+                    if (bootHaUrl) {
+                        haUrlRef.current = bootHaUrl;
+                        setHaUrl((prev) => (prev === bootHaUrl ? prev : bootHaUrl));
+                    }
+                    haUrls = uniqueHttpUrls(
+                        boot.haUrlLive,
+                        bootHaUrl,
+                        boot.haUrlLocal,
+                        ...haUrls,
+                    );
+                    await persistDashboardBootstrap(resolvedId, boot);
+                    if (!stillCurrent()) return;
+                }
+            } catch (e) {
+                console.log('[Login] Dashboard token refresh failed:', e?.message || e);
+            }
+        }
+
+        if (!token) {
+            setUsers([]);
+            setSelectedUser(null);
+            setUsersError(describeUsersFetchError(null, { missingToken: true }));
+            setLoadingUsers(false);
+            return;
+        }
 
         if (dashboardUrl) {
             try {
@@ -930,7 +1018,7 @@ export default function Login() {
             const authResult = await validateCredentialsWithFallback({
                 haUrls,
                 adminUrl: dashboardForAuth,
-                haToken: resolvedProfile?.haToken || haToken,
+                haToken: haTokenRef.current || resolvedProfile?.haToken || haToken,
                 username,
                 password,
             });

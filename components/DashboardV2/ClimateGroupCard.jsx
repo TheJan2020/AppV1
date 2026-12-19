@@ -15,7 +15,7 @@ import {
 import { Wind } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import ClimateCard from './ClimateCard';
-import { Heading, CF, RoomDeviceStatus } from '../../utils/typography';
+import { Heading, RoomDeviceStatus } from '../../utils/typography';
 import RoomGroupIconButton, { ROOM_GROUP_ICON_GLYPH_SIZE } from './RoomGroupIconButton';
 import { applyClimatePower, isClimatePoweredOn } from '../../utils/acPowerSwitch';
 
@@ -36,6 +36,14 @@ export default function ClimateGroupCard({
     const primary = climates[0];
     const primaryOn = primary ? isClimatePoweredOn(primary) : false;
 
+    const turnOnMode = (climate) => {
+        const attrs = climate?.stateObj?.attributes || {};
+        const modes = attrs.hvac_modes || [];
+        const last = attrs.last_on_operation;
+        if (last && modes.includes(last) && last !== 'off') return last;
+        return modes.find((m) => m !== 'off') || 'cool';
+    };
+
     const handleMasterToggle = useCallback(() => {
         if (!climates.length) return;
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -43,20 +51,24 @@ export default function ClimateGroupCard({
             if (anyOn) {
                 applyClimatePower(c, false, onUpdate);
             } else {
-                const attrs = c.stateObj?.attributes || {};
-                const modes = attrs.hvac_modes || [];
-                const last = attrs.last_on_operation;
-                const mode =
-                    last && modes.includes(last) && last !== 'off'
-                        ? last
-                        : modes.find((m) => m !== 'off') || 'cool';
-                applyClimatePower(c, true, onUpdate, mode);
+                applyClimatePower(c, true, onUpdate, turnOnMode(c));
             }
         });
     }, [climates, anyOn, onUpdate]);
 
+    const toggleOne = useCallback((climate) => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        if (isClimatePoweredOn(climate)) {
+            applyClimatePower(climate, false, onUpdate);
+            return;
+        }
+        applyClimatePower(climate, true, onUpdate, turnOnMode(climate));
+    }, [onUpdate]);
+
     const toggleDetails = () => {
-        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        if (Platform.OS !== 'android') {
+            LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        }
         setDetailsExpanded((v) => !v);
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     };
@@ -103,16 +115,31 @@ export default function ClimateGroupCard({
                         ]}
                     >
                         {climates.length > 1 && (
-                            <View style={styles.multiUnitHeader}>
-                                <Text style={styles.unitName} numberOfLines={1}>
-                                    {climate.displayName}
-                                </Text>
-                                <Text style={[
-                                    styles.unitStatus,
-                                    isClimatePoweredOn(climate) && styles.unitStatusOn,
-                                ]}>
-                                    {isClimatePoweredOn(climate) ? 'ON' : 'OFF'}
-                                </Text>
+                            <View style={styles.header}>
+                                <RoomGroupIconButton
+                                    active={isClimatePoweredOn(climate)}
+                                    colors={['#3981B9', '#44C8CA']}
+                                    activeColor="#44C8CA"
+                                    onPress={() => toggleOne(climate)}
+                                    accessibilityLabel={
+                                        isClimatePoweredOn(climate)
+                                            ? `Turn ${climate.displayName || 'air conditioner'} off`
+                                            : `Turn ${climate.displayName || 'air conditioner'} on`
+                                    }
+                                >
+                                    <Wind size={ROOM_GROUP_ICON_GLYPH_SIZE} color="#fff" strokeWidth={2} />
+                                </RoomGroupIconButton>
+                                <View style={styles.headerTextBlock}>
+                                    <Text style={styles.headerTitle} numberOfLines={1}>
+                                        {climate.displayName || 'Climate'}
+                                    </Text>
+                                    <Text style={[
+                                        styles.headerStatus,
+                                        isClimatePoweredOn(climate) && styles.headerStatusOn,
+                                    ]}>
+                                        {isClimatePoweredOn(climate) ? 'ON' : 'OFF'}
+                                    </Text>
+                                </View>
                             </View>
                         )}
                         <ClimateCard
@@ -181,27 +208,5 @@ const styles = StyleSheet.create({
         paddingTop: 16,
         borderTopWidth: 1,
         borderTopColor: 'rgba(255,255,255,0.06)',
-    },
-    multiUnitHeader: {
-        flexDirection: 'row',
-        alignItems: 'baseline',
-        justifyContent: 'space-between',
-        marginBottom: 10,
-        gap: 8,
-    },
-    unitName: {
-        flex: 1,
-        color: 'rgba(255,255,255,0.55)',
-        fontSize: 12,
-        fontFamily: CF.semibold,
-        letterSpacing: 0.3,
-    },
-    unitStatus: {
-        ...RoomDeviceStatus,
-        fontSize: 12,
-        color: 'rgba(255,255,255,0.4)',
-    },
-    unitStatusOn: {
-        color: '#44C8CA',
     },
 });

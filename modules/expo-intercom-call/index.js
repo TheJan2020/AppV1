@@ -37,9 +37,14 @@ export default {
             return false;
         }
     },
-    configure: (adminUrl, userId, userName) => {
+    configure: (adminUrl, userId, userName, token) => {
         try {
-            getNative().configure(String(adminUrl || ''), String(userId || ''), String(userName || ''));
+            getNative().configure(
+                String(adminUrl || ''),
+                String(userId || ''),
+                String(userName || ''),
+                String(token || ''),
+            );
         } catch {
             // Expo Go / missing native binary
         }
@@ -65,9 +70,9 @@ export default {
             return null;
         }
     },
-    reportIncoming: (callId, label) => {
+    reportIncoming: (callId, label, audioId) => {
         try {
-            getNative().reportIncoming(String(callId || ''), String(label || 'Front door'));
+            getNative().reportIncoming(String(callId || ''), String(label || 'Front door'), String(audioId || ''));
         } catch {
             // Expo Go
         }
@@ -91,7 +96,9 @@ export default {
     },
     startBridgeAudio: (url) => {
         try {
-            getNative().startBridgeAudio?.(String(url || ''));
+            const native = getNative();
+            if (typeof native.startBridgeAudio !== 'function') return false;
+            native.startBridgeAudio(String(url || ''));
             return true;
         } catch {
             return false;

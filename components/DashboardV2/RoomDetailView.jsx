@@ -1,7 +1,7 @@
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ImageBackground, Image, I18nManager } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ImageBackground, Image, I18nManager, Platform, useWindowDimensions } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { BlurView } from 'expo-blur';
-import { X, Fan, ChevronLeft, Droplets, Thermometer, DoorOpen, DoorClosed, Lock, LockOpen, Power, Play, Monitor, Edit2 } from 'lucide-react-native';
+import { X, Fan, ChevronLeft, Droplets, Thermometer, DoorOpen, DoorClosed, Lock, LockOpen, Power, Play, Monitor, Edit2, Flame } from 'lucide-react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { Colors } from '../../constants/Colors';
@@ -34,9 +34,9 @@ import { LockPill } from './HomeAccess';
 import useDeviceType from '../../hooks/useDeviceType';
 import { isMasterControllerLight, lightSupportsBrightness, lightSupportsCCT, lightSupportsRGB } from '../../utils/lightCapabilities';
 import { isAdaptiveLightingMainEntity } from '../../utils/adaptiveLighting';
-import { buildLightColorTempPayload, buildLightRgbPayload } from '../../utils/lightServicePayload';
+import { buildLightBrightnessPayload, buildLightColorTempPayload, buildLightRgbPayload } from '../../utils/lightServicePayload';
 import { commandLightWithSwitch, isLightExternalSwitchEntity, isLightSwitchOff } from '../../utils/lightExternalSwitch';
-import { windowsForRoom } from '../../utils/coverWindows';
+import { windowsForRoom, haCoverService } from '../../utils/coverWindows';
 import { filterCamerasForRole } from '../../services/appRole';
 import { getLightMapping } from '../../utils/lightMappingsClient';
 import { formatCameraName, formatDisplayName } from '../../utils/formatDisplayName';
@@ -48,6 +48,64 @@ import { cameraAccessToken } from '../../utils/haHouseDevices';
 const roomScenesPrefsKey = (areaId) => `room_scenes_show_prefs_${areaId}`;
 
 const formatRoomName = (name) => formatDisplayName(name);
+
+function isHeaterControl(entity) {
+    const id = String(entity?.entity_id || '');
+    if (!id.startsWith('switch.') && !id.startsWith('input_boolean.')) return false;
+    const name = [
+        id,
+        entity?.displayName,
+        entity?.name,
+        entity?.original_name,
+        entity?.stateObj?.attributes?.friendly_name,
+    ].filter(Boolean).join(' ').toLowerCase();
+    return name.includes('heater') || name.includes('heating');
+}
+
+function HeaterSwitchRow({ heater, onPress }) {
+    const isOn = heater?.stateObj?.state === 'on';
+    const knob = useSharedValue(isOn ? 1 : 0);
+
+    useEffect(() => {
+        knob.value = withSpring(isOn ? 1 : 0, { damping: 18, stiffness: 240 });
+    }, [isOn, knob]);
+
+    const knobStyle = useAnimatedStyle(() => ({
+        transform: [{ translateX: knob.value * 22 }],
+    }));
+
+    const label = heater.displayName || heater.stateObj?.attributes?.friendly_name || 'Heater';
+
+    return (
+        <TouchableOpacity
+            style={styles.heaterRow}
+            onPress={onPress}
+            activeOpacity={0.85}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: isOn }}
+            accessibilityLabel={`${label}, ${isOn ? 'on' : 'off'}`}
+        >
+            <View style={[styles.heaterIcon, isOn && styles.heaterIconOn]}>
+                <Flame size={22} color={isOn ? '#fff' : 'rgba(255,255,255,0.7)'} strokeWidth={2} />
+            </View>
+            <View style={styles.heaterText}>
+                <Text style={styles.heaterName} numberOfLines={1}>{label}</Text>
+                <Text style={[styles.heaterState, isOn && styles.heaterStateOn]}>{isOn ? 'ON' : 'OFF'}</Text>
+            </View>
+            <View style={[styles.heaterTrack, isOn && styles.heaterTrackOn]}>
+                {isOn ? (
+                    <LinearGradient
+                        colors={['#602FBE', '#7B2FBE']}
+                        start={{ x: 0, y: 0.5 }}
+                        end={{ x: 1, y: 0.5 }}
+                        style={StyleSheet.absoluteFill}
+                    />
+                ) : null}
+                <Animated.View style={[styles.heaterKnob, knobStyle]} />
+            </View>
+        </TouchableOpacity>
+    );
+}
 
 // Switch Card Component
 function SwitchCard({ switchEntity, onToggle, needsChange: switchCardNeedsChange }) {
@@ -383,9 +441,18 @@ export default function RoomDetailView({
     onCameraPress,
     badgeConfig = null,
 }) {
-    const { isTablet } = useDeviceType();
+    const { isTablet, isLandscape } = useDeviceType();
+    const { width: windowWidth } = useWindowDimensions();
     const isTabletModal = isModal && isTablet;
+    // Phones stay portrait. Android landscape is the tablet even when the short side is under 768.
+    const tabletRoom = isTablet || (Platform.OS === 'android' && isLandscape);
+    const contentInner = Math.max(0, windowWidth - 40);
+    const sceneCell = tabletRoom ? Math.floor((contentInner - 12 * 3) / 4) : 0;
+    const accessCell = tabletRoom ? Math.floor((contentInner - 10 * 3) / 4) : 0;
+    const heaterCell = tabletRoom ? Math.floor((contentInner - 36 - 10 * 3) / 4) : 0;
+    const tvCell = tabletRoom ? Math.floor((contentInner - 32 - 12) / 2) : 0;
     const cardWidth = columns > 2 ? `${Math.floor(100 / columns) - 2}%` : '48%';
+    const sceneCardWidth = sceneCell > 0 ? sceneCell : cardWidth;
     const [selectedLight, setSelectedLight] = useState(null);
     const [lightsPanelWidth, setLightsPanelWidth] = useState(0);
     const [coversPanelWidth, setCoversPanelWidth] = useState(0);
@@ -577,7 +644,7 @@ export default function RoomDetailView({
         if (!onToggle) return;
         const entity = resolveLightEntity(entityId);
         if (payload.brightness !== undefined) {
-            controlLight('turn_on', { entity_id: entityId, brightness: payload.brightness });
+            controlLight('turn_on', buildLightBrightnessPayload(entityId, entity, payload.brightness));
             return;
         }
         if (payload.kelvin !== undefined) {
@@ -590,7 +657,8 @@ export default function RoomDetailView({
     };
 
     const handleBrightness = (entityId, brightness) => {
-        controlLight('turn_on', { entity_id: entityId, brightness: brightness });
+        const entity = resolveLightEntity(entityId);
+        controlLight('turn_on', buildLightBrightnessPayload(entityId, entity, brightness));
     };
 
     const handleColorTemp = (entityId, kelvin) => {
@@ -605,15 +673,16 @@ export default function RoomDetailView({
         controlLight('turn_on', buildLightRgbPayload(entityId, entity, rgb));
     };
 
-    const roomSupportsAdaptive = useMemo(() => actualLightEntities.some((light) => {
+    const houseAdaptiveOn = badgeConfig?.adaptive_lighting_enabled === true;
+    const roomSupportsAdaptive = useMemo(() => houseAdaptiveOn && actualLightEntities.some((light) => {
         const mapping = getLightMapping(light.entity_id, lightMappings, undefined, light.displayName || light.name);
         return lightSupportsCCT(light, mapping) || lightSupportsRGB(light, mapping);
-    }), [actualLightEntities, lightMappings]);
+    }), [houseAdaptiveOn, actualLightEntities, lightMappings]);
 
     const [adaptiveEnabled, setAdaptiveEnabled] = useState(false);
 
     useEffect(() => {
-        if (!adminUrl || !sceneAreaId || !roomSupportsAdaptive) return undefined;
+        if (!houseAdaptiveOn || !adminUrl || !sceneAreaId || !roomSupportsAdaptive) return undefined;
         let cancelled = false;
         const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
         authFetch(`${base}api/adaptive-lighting?area_id=${encodeURIComponent(sceneAreaId)}`)
@@ -623,7 +692,7 @@ export default function RoomDetailView({
             })
             .catch(() => {});
         return () => { cancelled = true; };
-    }, [adminUrl, sceneAreaId, roomSupportsAdaptive]);
+    }, [houseAdaptiveOn, adminUrl, sceneAreaId, roomSupportsAdaptive]);
 
     const adaptiveLighting = roomSupportsAdaptive && sceneAreaId
         ? { areaId: sceneAreaId, enabled: adaptiveEnabled }
@@ -717,6 +786,15 @@ export default function RoomDetailView({
         [switches],
     );
 
+    const heaterSwitches = useMemo(() => {
+        const seen = new Set();
+        return [...switches, ...booleans].filter((entity) => {
+            if (!isHeaterControl(entity) || seen.has(entity.entity_id)) return false;
+            seen.add(entity.entity_id);
+            return true;
+        });
+    }, [switches, booleans]);
+
     const handleActivatePreferences = async (entities) => {
         for (const entity of entities) {
             const domain = entity.entity_id.split('.')[0];
@@ -758,7 +836,10 @@ export default function RoomDetailView({
                     service = entity.preferred_state === 'on' || entity.preferred_state === 'playing' ? 'turn_on' : 'turn_off';
                     break;
                 case 'cover':
-                    service = entity.preferred_state === 'open' ? 'open_cover' : 'close_cover';
+                    service = haCoverService(
+                        covers.find((c) => c.entity_id === entity.entity_id),
+                        entity.preferred_state === 'open' ? 'open_cover' : 'close_cover',
+                    );
                     break;
                 default:
                     continue;
@@ -786,6 +867,7 @@ export default function RoomDetailView({
         || fans.length > 0
         || covers.length > 0
         || climates.length > 0
+        || heaterSwitches.length > 0
         || medias.length > 0
         || musicMedias.length > 0
         || visibleRoomCameras.length > 0
@@ -811,7 +893,7 @@ export default function RoomDetailView({
                         onAdaptiveToggle={handleAdaptiveToggle}
                         onAdaptiveManualColor={handleAdaptiveManualColor}
                         contentWidth={useTabletLightsCoversSplit && lightsPanelWidth > 0 ? lightsPanelWidth : undefined}
-                        gridColumns={useTabletLightsCoversSplit ? 1 : 2}
+                        gridColumns={useTabletLightsCoversSplit ? 1 : (tabletRoom ? 4 : 2)}
                         variant={useTabletLightsCoversSplit ? 'tabletSplit' : 'default'}
                         onSliderDragStart={onSliderDragStart}
                         onSliderDragEnd={onSliderDragEnd}
@@ -1175,7 +1257,7 @@ export default function RoomDetailView({
                                         const label = movieModeEntity.attributes?.friendly_name || 'Movie Mode';
                                         const domain = movieModeEntity.entity_id.startsWith('input_boolean.') ? 'input_boolean' : 'switch';
                                         return (
-                                            <View key={movieModeEntity.entity_id} style={{ width: cardWidth }}>
+                                            <View key={movieModeEntity.entity_id} style={{ width: sceneCardWidth }}>
                                                 <SceneCard
                                                     id={movieModeEntity.entity_id}
                                                     label={label}
@@ -1190,7 +1272,7 @@ export default function RoomDetailView({
                                     {displayScripts.map(s => {
                                         const scene = { id: s.entity_id, label: s.displayName };
                                         return (
-                                            <View key={scene.id} style={{ width: cardWidth }}>
+                                            <View key={scene.id} style={{ width: sceneCardWidth }}>
                                                 <SceneCard
                                                     id={scene.id}
                                                     label={scene.label}
@@ -1203,7 +1285,7 @@ export default function RoomDetailView({
                                         );
                                     })}
                                     {effectiveShowPreferences && (
-                                        <View style={{ width: cardWidth }}>
+                                        <View style={{ width: sceneCardWidth }}>
                                             <ActivatePreferencesButton
                                                 roomName={formatRoomName(room.name)}
                                                 onActivate={handleActivatePreferences}
@@ -1259,7 +1341,8 @@ export default function RoomDetailView({
                                             key={lock.entity_id}
                                             style={[
                                                 styles.lockPillCell,
-                                                lockEntities.length === 1 && styles.lockPillCellFull,
+                                                !tabletRoom && lockEntities.length === 1 && styles.lockPillCellFull,
+                                                accessCell > 0 && { width: accessCell },
                                             ]}
                                         >
                                             <LockPill
@@ -1344,7 +1427,7 @@ export default function RoomDetailView({
                             <View style={styles.divider} />
                             <Text style={styles.roomSectionHeading}>CAMERAS</Text>
                             <View style={styles.grid}>
-                                {visibleRoomCameras.map(cam => {
+                                {visibleRoomCameras.map((cam, camIndex) => {
                                     const stateObj = cam.stateObj || {};
                                     const attrs = stateObj.attributes || {};
                                     const name = formatCameraName(
@@ -1380,7 +1463,16 @@ export default function RoomDetailView({
                                             }}
                                         >
                                             <View style={styles.cameraCard}>
-                                                {haBase && accessToken && !isUnavailable ? (
+                                                {Platform.OS === 'android' && pictureUrl && !isUnavailable ? (
+                                                    <AuthedCameraImage
+                                                        uri={pictureUrl}
+                                                        headers={{ Authorization: `Bearer ${haToken}` }}
+                                                        refreshMs={12000}
+                                                        startDelayMs={camIndex * 400}
+                                                        style={styles.cameraThumb}
+                                                        contentFit="cover"
+                                                    />
+                                                ) : haBase && accessToken && !isUnavailable ? (
                                                     <HaCameraView
                                                         haUrl={haBase}
                                                         entityId={cam.entity_id}
@@ -1445,6 +1537,33 @@ export default function RoomDetailView({
                         </View>
                     )}
 
+                    {heaterSwitches.length > 0 && (
+                        <View>
+                            <View style={styles.divider} />
+                            <View style={styles.heaterCard}>
+                                <Text style={styles.heaterTitle}>
+                                    {heaterSwitches.length > 1 ? 'Heaters' : 'Heater'}
+                                </Text>
+                                <View style={tabletRoom ? styles.heaterGrid : undefined}>
+                                    {heaterSwitches.map((heater) => (
+                                        <View key={heater.entity_id} style={heaterCell > 0 ? { width: heaterCell } : undefined}>
+                                            <HeaterSwitchRow
+                                                heater={heater}
+                                                onPress={() => {
+                                                    if (!canControlHa || !onToggle) return;
+                                                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                                                    const domain = heater.entity_id.split('.')[0];
+                                                    const turnOff = heater.stateObj?.state === 'on';
+                                                    onToggle(domain, turnOff ? 'turn_off' : 'turn_on', { entity_id: heater.entity_id });
+                                                }}
+                                            />
+                                        </View>
+                                    ))}
+                                </View>
+                            </View>
+                        </View>
+                    )}
+
                     {/* ── 7. Media ── */}
                     {(medias.length > 0 || musicMedias.length > 0) && (() => {
                         const rootRows = medias
@@ -1493,27 +1612,33 @@ export default function RoomDetailView({
                                             </RoomGroupIconButton>
                                             <Text style={styles.mediaSectionTitle}>Media</Text>
                                         </View>
-                                        {rootRows.map(row => (
-                                            <MediaCard
-                                                key={row.media.entity_id}
-                                                player={row.media}
-                                                childPlayers={row.children}
-                                                roomPlayers={medias}
-                                                mapping={row.mapping}
-                                                mediaMappings={mediaMappings}
-                                                needsChange={checkNeedsChange(row.media.entity_id)}
-                                                onUpdate={(id, domain, service, data) => {
-                                                    if (onToggle) {
-                                                        return onToggle(domain, service, { entity_id: id, ...data });
-                                                    }
-                                                }}
-                                                adminUrl={adminUrl}
-                                                haUrl={haUrl}
-                                                haToken={haToken}
-                                                onShowSourceOverlay={setSourceOverlay}
-                                                onShowVolumeOverlay={setVolumeOverlay}
-                                            />
-                                        ))}
+                                        <View style={tabletRoom ? styles.tvGrid : undefined}>
+                                            {rootRows.map(row => (
+                                                <View
+                                                    key={row.media.entity_id}
+                                                    style={{ width: tvCell > 0 ? tvCell : '100%' }}
+                                                >
+                                                    <MediaCard
+                                                        player={row.media}
+                                                        childPlayers={row.children}
+                                                        roomPlayers={medias}
+                                                        mapping={row.mapping}
+                                                        mediaMappings={mediaMappings}
+                                                        needsChange={checkNeedsChange(row.media.entity_id)}
+                                                        onUpdate={(id, domain, service, data) => {
+                                                            if (onToggle) {
+                                                                return onToggle(domain, service, { entity_id: id, ...data });
+                                                            }
+                                                        }}
+                                                        adminUrl={adminUrl}
+                                                        haUrl={haUrl}
+                                                        haToken={haToken}
+                                                        onShowSourceOverlay={setSourceOverlay}
+                                                        onShowVolumeOverlay={setVolumeOverlay}
+                                                    />
+                                                </View>
+                                            ))}
+                                        </View>
                                         {musicRoots.map(row => (
                                             <MusicMediaCard
                                                 key={row.media.entity_id}
@@ -1942,6 +2067,81 @@ const styles = StyleSheet.create({
         justifyContent: 'space-between',
         marginBottom: 12,
         marginHorizontal: 2,
+    },
+    heaterCard: {
+        backgroundColor: '#13132A',
+        borderRadius: 20,
+        paddingHorizontal: 18,
+        paddingTop: 16,
+        paddingBottom: 8,
+        marginBottom: 12,
+    },
+    heaterTitle: {
+        ...Heading.md,
+        color: '#fff',
+        marginBottom: 6,
+    },
+    heaterGrid: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        columnGap: 10,
+    },
+    tvGrid: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 12,
+    },
+    heaterRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingVertical: 12,
+    },
+    heaterIcon: {
+        width: 44,
+        height: 44,
+        borderRadius: 22,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(255,255,255,0.08)',
+        marginRight: 14,
+    },
+    heaterIconOn: {
+        backgroundColor: '#7B2FBE',
+    },
+    heaterText: {
+        flex: 1,
+        marginRight: 12,
+    },
+    heaterName: {
+        ...Heading.sm,
+        color: '#fff',
+    },
+    heaterState: {
+        fontStyle: 'italic',
+        marginTop: 2,
+        fontSize: 13,
+        color: 'rgba(255,255,255,0.45)',
+    },
+    heaterStateOn: {
+        color: '#C9A6FF',
+    },
+    heaterTrack: {
+        width: 52,
+        height: 30,
+        borderRadius: 15,
+        backgroundColor: 'rgba(255,255,255,0.14)',
+        padding: 3,
+        justifyContent: 'center',
+        overflow: 'hidden',
+    },
+    heaterTrackOn: {
+        backgroundColor: '#602FBE',
+    },
+    heaterKnob: {
+        width: 24,
+        height: 24,
+        borderRadius: 12,
+        backgroundColor: '#fff',
     },
     roomSectionHeading: {
         color: '#9199BA',

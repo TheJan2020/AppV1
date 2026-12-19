@@ -1,4 +1,4 @@
-import { View, TouchableOpacity, StyleSheet, Text, Animated } from 'react-native';
+import { View, TouchableOpacity, StyleSheet, Text, Animated, Platform } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { memo, useEffect, useRef, useState } from 'react';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -123,6 +123,41 @@ function TabBar({ activeTab, onTabPress, butlerActive = false, allowedTabs = nul
                 </Animated.View>
             ) : null}
 
+            {Platform.OS === 'android' ? (
+            <View style={styles.blurContainer}>
+                {tabs.map((tab) => {
+                    const isHome = tab.id === 'home';
+                    const isButler = tab.id === 'butler';
+                    const isActive = isButler
+                        ? butlerActive || activeTab === 'ai'
+                        : activeTab === tab.id;
+                    const color = isActive ? TAB_ICON_SELECTED : TAB_ICON_DEFAULT;
+
+                    if (isHome) {
+                        return <View key={tab.id} style={styles.homeSpace} />;
+                    }
+
+                    return (
+                        <TouchableOpacity
+                            key={tab.id}
+                            style={styles.tab}
+                            onPress={() => handlePress(tab.id)}
+                            activeOpacity={0.7}
+                            accessibilityLabel={tab.label}
+                            accessibilityState={{ selected: isActive }}
+                        >
+                            <View style={styles.iconWrap}>
+                                {isButler ? (
+                                    <ButlerIcon color={color} size={TAB_ICON_SIZE} />
+                                ) : (
+                                    <tab.IconComp color={color} size={TAB_ICON_SIZE} />
+                                )}
+                            </View>
+                        </TouchableOpacity>
+                    );
+                })}
+            </View>
+            ) : (
             <BlurView intensity={80} tint="dark" style={styles.blurContainer}>
                 {tabs.map((tab) => {
                     const isHome = tab.id === 'home';
@@ -156,6 +191,7 @@ function TabBar({ activeTab, onTabPress, butlerActive = false, allowedTabs = nul
                     );
                 })}
             </BlurView>
+            )}
 
             <HomeTabButton onPress={() => handlePress('home')} />
         </View>

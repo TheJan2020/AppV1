@@ -105,37 +105,150 @@ export function readCoverHaPosition(cover) {
 }
 
 /**
+ * HA state "closed" together with a position at or above this value is a
+ * contradiction (e.g. closed + 100%). In that case the position is believed.
+ */
+const CLOSED_STATE_POSITION_CONFLICT = 90;
+
+/** Backward covers are wired opposite in Home Assistant. */
+export function isCoverBackward(cover) {
+    return String(cover?.coverDirection || '').toLowerCase() === 'backward';
+}
+
+/**
  * UI open percent: 0 = closed, 100 = open.
  * Uses position only when available (including master curtains).
+ * A Backward cover flips that: HA closed is shown open, HA open is shown closed.
  */
 export function readCoverOpenPercent(cover) {
+    const backward = isCoverBackward(cover);
+    const state = String(cover?.stateObj?.state || cover?.state || '').toLowerCase();
     const ha = readCoverHaPosition(cover);
+    // A fully closed HA state can keep a leftover (small) position. Trust that end state.
+    // But some covers report "closed" while their position says almost fully open
+    // (end-stop glitch at 95-100%). A position that far from closed wins over the word.
+    const haNum = ha != null && !Number.isNaN(ha) ? Math.max(0, Math.min(100, ha)) : null;
+    if (state === 'closed') {
+        if (!backward) return haNum != null && haNum >= CLOSED_STATE_POSITION_CONFLICT ? haNum : 0;
+        return haNum != null && haNum >= CLOSED_STATE_POSITION_CONFLICT ? 100 - haNum : 100;
+    }
     if (ha != null && !Number.isNaN(ha)) {
-        return Math.max(0, Math.min(100, ha));
+        const clamped = Math.max(0, Math.min(100, ha));
+        return backward ? 100 - clamped : clamped;
     }
     // No position: non-master may fall back to state; master stays closed until position arrives
     if (isMasterCover(cover)) return 0;
-    const state = cover?.stateObj?.state || cover?.state || 'closed';
-    return state === 'open' || state === 'opening' ? 100 : 0;
+    const haOpen = state === 'open' || state === 'opening';
+    if (backward) return state === 'closing' ? 100 : 0;
+    return haOpen ? 100 : 0;
 }
 
 /** UI open% (0 closed … 100 open) → value for `cover.set_cover_position`. */
-export function uiOpenPercentToHaPosition(_coverOrId, uiOpenPercent) {
-    return Math.max(0, Math.min(100, Math.round(Number(uiOpenPercent) || 0)));
+export function uiOpenPercentToHaPosition(coverOrId, uiOpenPercent) {
+    const ui = Math.max(0, Math.min(100, Math.round(Number(uiOpenPercent) || 0)));
+    return isCoverBackward(coverOrId) ? 100 - ui : ui;
+}
+
+/**
+ * App open/close intent → Home Assistant service.
+ * Backward covers send the opposite command so the curtain matches the screen.
+ */
+export function haCoverService(cover, service) {
+    if (!isCoverBackward(cover)) return service;
+    if (service === 'open_cover') return 'close_cover';
+    if (service === 'close_cover') return 'open_cover';
+    return service;
 }
 
 /** True when the cover is meaningfully open — position-based when possible. */
 export function isCoverUiOpen(cover) {
-    const state = String(cover?.stateObj?.state || cover?.state || '').toLowerCase();
-    // A closed curtain can keep a leftover position. Trust the closed state.
-    if (state === 'closed') return false;
+    // readCoverOpenPercent already applies the closed-state and Backward rules
+    // (and believes the position when "closed" contradicts an almost-open position).
     return readCoverOpenPercent(cover) > 5;
+}
+
+/**
+ * Travel is finished when the cover is fully open (100) or fully closed (0).
+ * Home Assistant often keeps reporting opening/closing after it has already arrived.
+ * Returns 'open', 'closed', or null when position is unknown or still in between.
+ */
+export function coverPositionEnd(cover) {
+    const ha = readCoverHaPosition(cover);
+    if (ha == null || Number.isNaN(ha)) return null;
+    const ui = isCoverBackward(cover) ? 100 - Math.max(0, Math.min(100, ha)) : ha;
+    if (ui >= 100) return 'open';
+    if (ui <= 0) return 'closed';
+    return null;
+}
+
+/**
+ * When true, a cover or window that has reached 100% open or 0% closed is not
+ * shown as opening or closing. Home Assistant often keeps that word after arrival.
+ * Garage is never changed. The Cover Mapping page in the backend turns this on.
+ */
+let hideEndMotion = true;
+
+export function setCoverHideEndMotion(value) {
+    hideEndMotion = value !== false;
+}
+
+/**
+ * Opening/closing for the app. A cover that has reached 100% open or 0% closed
+ * is not moving, even if HA still says opening or closing, when the backend
+ * switch is on. A new button press in the opposite direction still counts.
+ */
+function isGarageCover(cover) {
+    if (String(cover?.coverType || '').toLowerCase() === 'garage') return true;
+    const hay = [
+        cover?.displayName,
+        cover?.entity_id,
+        cover?.name,
+        cover?.stateObj?.attributes?.friendly_name,
+    ].filter(Boolean).join(' ').toLowerCase();
+    return hay.includes('garage');
+}
+
+export function resolveCoverMotion(cover, { pending = null, sensorUp = false, sensorDown = false } = {}) {
+    const state = String(cover?.stateObj?.state || cover?.state || '').toLowerCase();
+    let haOpening = state === 'opening';
+    let haClosing = state === 'closing';
+    if (isCoverBackward(cover)) {
+        const swap = haOpening;
+        haOpening = haClosing;
+        haClosing = swap;
+    }
+    let opening = pending === 'opening' || sensorUp || haOpening;
+    let closing = pending === 'closing' || sensorDown || haClosing;
+    // Garage keeps its own travel timer. This rule is only for covers and windows.
+    if (isGarageCover(cover) || !hideEndMotion) {
+        if (opening && closing) {
+            if (pending === 'closing') opening = false;
+            else closing = false;
+        }
+        return { opening, closing };
+    }
+    const end = coverPositionEnd(cover);
+    if (end === 'open') {
+        opening = false;
+        if (pending !== 'closing') closing = false;
+    } else if (end === 'closed') {
+        closing = false;
+        if (pending !== 'opening') opening = false;
+    }
+    if (opening && closing) {
+        if (pending === 'closing') opening = false;
+        else closing = false;
+    }
+    return { opening, closing };
 }
 
 /** Status label from position only (ignores HA open/closed state). */
 export function coverOpenStatusLabel(cover, { opening = false, closing = false } = {}) {
-    if (opening) return 'Opening...';
-    if (closing) return 'Closing...';
+    const motion = resolveCoverMotion(cover, {
+        pending: opening ? 'opening' : closing ? 'closing' : null,
+    });
+    if (motion.opening) return 'Opening...';
+    if (motion.closing) return 'Closing...';
     const pct = Math.round(readCoverOpenPercent(cover));
     if (pct < 5) return 'Closed';
     if (pct >= 95) return 'Opened 100%';

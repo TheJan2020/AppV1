@@ -193,6 +193,7 @@ const styles = StyleSheet.create({
         backgroundColor: '#ff3b30',
     },
     heading: {
+        color: '#ededf5',
         fontSize: 13,
         fontFamily: CF.semibold,
         letterSpacing: 1.4,

@@ -1,9 +1,10 @@
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Platform } from 'react-native';
 import { Video, LayoutGrid, Home, Settings, Tablet, Lock } from 'lucide-react-native';
 import { BlurView } from 'expo-blur';
 
 import { memo, useEffect, useRef, useState } from 'react';
 import { CF } from '../../utils/typography';
+import { leadingBorder, leadingEdge } from '../../utils/layoutDirection';
 import { ButlerIcon, TAB_ICON_SIZE } from './TabBarIcons';
 
 const TAB_LABELS = {
@@ -47,12 +48,50 @@ function TabletSidebar({ activeTab, onTabPress, allowedTabs = null, rolesLoading
         { id: 'rooms', label: 'Rooms', icon: LayoutGrid },
         { id: 'cctv', label: 'CCTV', icon: Video },
         { id: 'butler', label: 'Butler' },
-        { id: 'tablet', label: 'Tablet', icon: Tablet },
+        // The old "Tablet" item only repeated Home. On Android it also opened
+        // a second dashboard, which made Home look unloaded. iPad keeps it.
+        ...(Platform.OS === 'android' ? [] : [{ id: 'tablet', label: 'Tablet', icon: Tablet }]),
         { id: 'settings', label: 'Settings', icon: Settings },
     ];
 
     return (
-        <View style={styles.container}>
+        <View style={[styles.container, leadingEdge(0), leadingBorder()]}>
+            {Platform.OS === 'android' ? (
+            <View style={styles.blurContainer}>
+                {tabs.map((tab) => {
+                    const isActive = tab.id === 'butler'
+                        ? activeTab === 'ai' || activeTab === 'butler'
+                        : activeTab === tab.id;
+                    const Icon = tab.icon;
+
+                    return (
+                        <TouchableOpacity
+                            key={tab.id}
+                            style={[styles.tab, isActive && styles.activeTab]}
+                            onPress={() => handlePress(tab.id)}
+                            activeOpacity={0.7}
+                            accessibilityState={{ selected: isActive }}
+                        >
+                            {tab.id === 'butler' ? (
+                                <ButlerIcon
+                                    color={isActive ? '#fff' : 'rgba(255, 255, 255, 0.4)'}
+                                    size={TAB_ICON_SIZE}
+                                />
+                            ) : (
+                                <Icon
+                                    size={24}
+                                    color={isActive ? '#fff' : 'rgba(255, 255, 255, 0.4)'}
+                                    strokeWidth={isActive ? 2 : 1.5}
+                                />
+                            )}
+                            <Text style={[styles.label, isActive && styles.activeLabel]} numberOfLines={2}>
+                                {tab.label}
+                            </Text>
+                        </TouchableOpacity>
+                    );
+                })}
+            </View>
+            ) : (
             <BlurView intensity={30} tint="dark" style={styles.blurContainer}>
                 {tabs.map((tab) => {
                     const isActive = tab.id === 'butler'
@@ -80,16 +119,17 @@ function TabletSidebar({ activeTab, onTabPress, allowedTabs = null, rolesLoading
                                     strokeWidth={isActive ? 2 : 1.5}
                                 />
                             )}
-                            <Text style={[styles.label, isActive && styles.activeLabel]}>
+                            <Text style={[styles.label, isActive && styles.activeLabel]} numberOfLines={2}>
                                 {tab.label}
                             </Text>
                         </TouchableOpacity>
                     );
                 })}
             </BlurView>
+            )}
 
             {deniedLabel ? (
-                <View style={styles.deniedToast} pointerEvents="none">
+                <View style={[styles.deniedToast, leadingEdge(88)]} pointerEvents="none">
                     <View style={styles.deniedCard}>
                         <View style={styles.deniedIcon}>
                             <Lock size={14} color="#E8D7FF" strokeWidth={2.2} />
@@ -109,14 +149,11 @@ const styles = StyleSheet.create({
     container: {
         width: 80,
         position: 'absolute',
-        left: 0,
         top: 0,
         bottom: 0,
         overflow: 'visible',
         zIndex: 10000,
         elevation: 10000,
-        borderRightWidth: 1,
-        borderRightColor: 'rgba(255,255,255,0.05)',
     },
     blurContainer: {
         flex: 1,
@@ -142,6 +179,8 @@ const styles = StyleSheet.create({
         color: 'rgba(255,255,255,0.4)',
         fontSize: 10,
         fontFamily: CF.medium,
+        textAlign: 'center',
+        width: 64,
     },
     activeLabel: {
         color: '#fff',
@@ -150,7 +189,6 @@ const styles = StyleSheet.create({
     },
     deniedToast: {
         position: 'absolute',
-        left: 88,
         bottom: 36,
         zIndex: 4,
     },

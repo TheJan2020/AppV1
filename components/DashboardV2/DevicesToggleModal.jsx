@@ -183,6 +183,7 @@ export default function DevicesToggleModal({
     registryEntities = [],
     lightMappings = [],
     adminUrl = '',
+    adaptiveLightingEnabled = false,
     onClose,
     onToggle,
 }) {
@@ -575,7 +576,7 @@ export default function DevicesToggleModal({
     }, [devices, awaiting]);
 
     const disableAdaptiveForOnLights = useCallback(() => {
-        if (!adminUrl) return;
+        if (!adaptiveLightingEnabled || !adminUrl) return;
         const areas = [...new Set(onLights.map((d) => d.area_id).filter(Boolean))];
         if (!areas.length) return;
         const base = adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`;
@@ -586,7 +587,7 @@ export default function DevicesToggleModal({
                 body: JSON.stringify({ area_id: areaId, enabled: false }),
             }).catch(() => {});
         });
-    }, [adminUrl, onLights]);
+    }, [adaptiveLightingEnabled, adminUrl, onLights]);
 
     const holdSliders = (key) => {
         dragKey.current = key;

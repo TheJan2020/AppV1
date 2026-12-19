@@ -295,6 +295,34 @@ export const getRoomEntities = (
         return dc === 'speaker' || dc === 'receiver';
     };
     const musicEntries = potentialEntities.filter(isMusicMediaPlayer);
+
+    // Dev only (Expo Go): explain why music players do or do not show in a room.
+    if (typeof __DEV__ !== 'undefined' && __DEV__ && (mediaEntries.length || musicEntries.length || safeRegistryEntities.some((re) => re.entity_id?.startsWith('media_player.')))) {
+        const unassignedMass = safeRegistryEntities
+            .filter((re) => (
+                re.entity_id?.startsWith('media_player.')
+                && isMusicAssistantMediaPlayer(re, stateById.get(re.entity_id), musicAssistantConfigEntryIds)
+                && !resolveEntityAreaId(re, deviceAreaById)
+            ))
+            .map((re) => re.entity_id);
+        const sig = JSON.stringify([
+            room.area_id,
+            mediaEntries.map((r) => r.entity_id),
+            musicEntries.map((r) => r.entity_id),
+            unassignedMass,
+            Array.isArray(musicAssistantConfigEntryIds) ? musicAssistantConfigEntryIds.length : 0,
+        ]);
+        if (!globalThis.__musicDebugSeen) globalThis.__musicDebugSeen = new Set();
+        if (!globalThis.__musicDebugSeen.has(sig)) {
+            globalThis.__musicDebugSeen.add(sig);
+            console.log('[Music] room', room.area_id, {
+                tvPlayers: mediaEntries.map((r) => r.entity_id),
+                musicPlayers: musicEntries.map((r) => r.entity_id),
+                musicAssistantEntries: Array.isArray(musicAssistantConfigEntryIds) ? musicAssistantConfigEntryIds.length : 0,
+                massPlayersWithNoArea: unassignedMass,
+            });
+        }
+    }
     const switchEntries = potentialEntities.filter(re => re.entity_id.startsWith('switch.'));
     const automationEntries = potentialEntities.filter(re => re.entity_id.startsWith('automation.'));
     const scriptEntries = potentialEntities.filter(re => re.entity_id.startsWith('script.'));
@@ -321,6 +349,7 @@ export const getRoomEntities = (
             }),
             sensorType: inferSensorType(reg.entity_id, stateObj, mapping?.sensorType || null),
             coverType: coverMapping?.coverType || null,
+            coverDirection: coverMapping?.coverDirection === 'backward' ? 'backward' : 'forward',
             coverLayer: inferCoverLayer(reg.entity_id, coverMapping?.coverLayer),
             windowId: coverMapping?.windowId || null,
             linkedSensorId: coverMapping?.linkedSensorId || null
@@ -424,7 +453,7 @@ export function getRoomClimateSummary(
     allEntities = [],
     sensorMappings = [],
 ) {
-    const packed = getRoomEntities(
+    const packed = room?._entities || getRoomEntities(
         room,
         registryDevices,
         registryEntities,

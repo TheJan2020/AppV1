@@ -27,6 +27,8 @@ export default function RoomGroupIconButton({
     size = ROOM_GROUP_ICON_SIZE,
     style,
     accessibilityLabel,
+    colors,
+    activeColor = '#8947ca',
 }) {
     const radius = size / 2;
     const shellStyle = [
@@ -38,11 +40,14 @@ export default function RoomGroupIconButton({
             marginRight: 14,
         },
         active ? styles.wrapActive : styles.wrapInactive,
+        active && { shadowColor: activeColor },
         style,
     ];
     const inner = (
         <LinearGradient
-            {...ROOM_GROUP_ICON_GRADIENT_PROPS}
+            colors={colors || ROOM_GROUP_ICON_GRADIENT}
+            start={ROOM_GROUP_ICON_GRADIENT_PROPS.start}
+            end={ROOM_GROUP_ICON_GRADIENT_PROPS.end}
             style={[styles.gradient, { borderRadius: radius }]}
         >
             {children}

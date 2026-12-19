@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { getHaToken } from './storage';
 import {
     localAdminUrlFor,
@@ -37,7 +38,7 @@ export async function authFetch(url, options = {}, tokenOverride = null) {
         if (callerSignal) {
             if (callerSignal.aborted) {
                 clearTimeout(timer);
-                return { abort() {}, promise: Promise.reject(abortError()) };
+                return { abort() {}, disarm() {}, promise: Promise.reject(abortError()) };
             }
             callerSignal.addEventListener('abort', onCallerAbort, { once: true });
         }
@@ -48,6 +49,9 @@ export async function authFetch(url, options = {}, tokenOverride = null) {
             });
         return {
             abort() { controller.abort(); },
+            // Drop the timeout without aborting. On Android, aborting the losing
+            // LAN/live race cancels every other in-flight fetch, including cameras.
+            disarm() { clearTimeout(timer); },
             promise,
         };
     };
@@ -79,8 +83,9 @@ export async function authFetch(url, options = {}, tokenOverride = null) {
         throw abortError();
     }
     if (usableResponse(first.r)) {
-        if (first.which === 'a') b.abort();
-        else a.abort();
+        const loser = first.which === 'a' ? b : a;
+        if (Platform.OS === 'android') loser.disarm();
+        else loser.abort();
         rememberWinner(first.which === 'a' ? url : pairUrl);
         return first.r;
     }

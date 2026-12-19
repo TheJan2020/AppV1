@@ -17,6 +17,8 @@ import {
     PanResponder, LayoutAnimation, Platform, UIManager, Animated,
     useWindowDimensions,
 } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { runOnJS } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import { ChevronDown, ChevronUp, Bookmark, BookmarkCheck, Zap } from 'lucide-react-native';
 import { SvgXml } from 'react-native-svg';
@@ -25,6 +27,7 @@ import * as SecureStore from 'expo-secure-store';
 import { getAdminUrl } from '../../utils/storage';
 import { authFetch } from '../../utils/authFetch';
 import { Heading, RoomDeviceStatus } from '../../utils/typography';
+import useDeviceType from '../../hooks/useDeviceType';
 import LightControlModal from './LightControlModal';
 import SmoothSlider, { SMOOTH_SLIDER_THUMB as THUMB, SMOOTH_SLIDER_TRACK as TRACK } from './SmoothSlider';
 import RoomGroupIconButton, { ROOM_GROUP_ICON_GLYPH_SIZE } from './RoomGroupIconButton';
@@ -32,6 +35,7 @@ import {
     countActiveCountableLights,
     filterCountableLights,
     getLightEffectiveCapability,
+    getLightGroupMemberIds,
     isMasterControllerLight,
     lightSupportsBrightness,
 } from '../../utils/lightCapabilities';
@@ -344,9 +348,35 @@ function hasColorTempSupport(light) {
         || attrs.max_mireds != null;
 }
 
+/** True when the bulb can show a color other than white or yellow. */
 function hasRgbModeSupport(light) {
-    const modes = lightAttrs(light).supported_color_modes || [];
-    return modes.some((m) => RGB_COLOR_MODES.has(m));
+    const attrs = lightAttrs(light);
+    const modes = attrs.supported_color_modes || [];
+    if (modes.some((m) => RGB_COLOR_MODES.has(m))) return true;
+    if (modes.length > 0) return false;
+    return liveColorIsBeyondWhiteYellow(attrs);
+}
+
+function liveColorIsBeyondWhiteYellow(attrs) {
+    const rgb = attrs.rgb_color;
+    if (Array.isArray(rgb) && rgb.length >= 3) {
+        const [r, g, b] = rgb.map(Number);
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        if (max - min < 18) return false;
+        const yellow = r > 180 && g > 140 && b < 90 && r >= g;
+        if (yellow) return false;
+        return true;
+    }
+    const hs = attrs.hs_color;
+    if (Array.isArray(hs) && hs.length >= 2) {
+        const hue = Number(hs[0]);
+        const sat = Number(hs[1]);
+        if (!(sat > 12)) return false;
+        if (hue >= 35 && hue <= 70) return false;
+        return true;
+    }
+    return false;
 }
 
 /** Color-temperature lights only. An RGB mapping is not a CCT light. */
@@ -357,12 +387,14 @@ function isCctRoomLight(light, mapping) {
     return hasColorTempSupport(light);
 }
 
-/** RGB lights only. A CCT mapping is not changed by the RGB slider. */
+/**
+ * RGB means the light can show more than white and yellow.
+ * A saved label does not hide a bulb that actually has color modes.
+ */
 function isRgbRoomLight(light, mapping) {
-    const cap = mapping?.colorCapability;
-    if (cap === 'rgb') return true;
-    if (cap === 'cct' || cap === 'dimmable' || cap === 'normal') return false;
-    return hasRgbModeSupport(light);
+    if (hasRgbModeSupport(light)) return true;
+    if (mapping?.colorCapability === 'rgb') return true;
+    return getLightEffectiveCapability(light, mapping) === 'rgb';
 }
 
 const BRIGHT_REACHED = 8;
@@ -530,6 +562,7 @@ function ExpandedLightCard({
     const [isDraggingCard, setIsDragging] = useState(false);
 
     const isDragging       = useRef(false);
+    const suppressTap      = useRef(false);
     const scrollLocked     = useRef(false);
     const cardW            = useRef(0);
     const startPageX       = useRef(0);
@@ -570,21 +603,107 @@ function ExpandedLightCard({
 
     if (!isDragging.current) startBrightness.current = haBrightness;
 
+    const lightRef = useRef(light);
+    const capRef = useRef(effectiveCapability);
+    lightRef.current = light;
+    capRef.current = effectiveCapability;
+    const cardDrag = useRef({});
+    cardDrag.current.start = () => {
+        isDragging.current = true;
+        suppressTap.current = true;
+        startBrightness.current = latestBrightness.current;
+        if (!scrollLocked.current) {
+            scrollLocked.current = true;
+            onSliderDragStartRef.current?.();
+        }
+    };
+    cardDrag.current.move = (dx) => {
+        if (!hasBrightRef.current || !isOnRef.current || !cardW.current) return;
+        const v = Math.max(1, Math.min(255, startBrightness.current + (dx / cardW.current) * 255));
+        latestBrightness.current = v;
+        setLivePct(Math.round((v / 255) * 100));
+        setIsDragging(true);
+    };
+    cardDrag.current.end = () => {
+        isDragging.current = false;
+        setIsDragging(false);
+        if (scrollLocked.current) {
+            scrollLocked.current = false;
+            onSliderDragEndRef.current?.();
+        }
+        if (hasBrightRef.current && isOnRef.current) {
+            onBrightRef.current?.(entityRef.current, Math.round(latestBrightness.current));
+        }
+        setTimeout(() => { suppressTap.current = false; }, 300);
+    };
+    cardDrag.current.tap = () => {
+        if (suppressTap.current) return;
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        onToggleRef.current?.(entityRef.current, stateRef.current);
+    };
+    cardDrag.current.hold = () => {
+        if (suppressTap.current) return;
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        const cap = capRef.current;
+        if ((cap === 'cct' || cap === 'rgb') && onColorTapRef.current) {
+            onColorTapRef.current(lightRef.current, cap);
+        }
+    };
+    const startCardDrag = useCallback(() => cardDrag.current.start?.(), [cardDrag]);
+    const moveCardDrag = useCallback((dx) => cardDrag.current.move?.(dx), [cardDrag]);
+    const endCardDrag = useCallback(() => cardDrag.current.end?.(), [cardDrag]);
+    const tapCardDrag = useCallback(() => cardDrag.current.tap?.(), [cardDrag]);
+    const holdCardDrag = useCallback(() => cardDrag.current.hold?.(), [cardDrag]);
+
+    const androidCardGesture = useMemo(() => {
+        if (Platform.OS !== 'android') return null;
+        const pan = Gesture.Pan()
+            .activeOffsetX([-14, 14])
+            .failOffsetY([-12, 12])
+            .onStart(() => { runOnJS(startCardDrag)(); })
+            .onUpdate((e) => { runOnJS(moveCardDrag)(e.translationX); })
+            .onEnd(() => { runOnJS(endCardDrag)(); });
+        const hold = Gesture.LongPress()
+            .minDuration(160)
+            .maxDistance(12)
+            .onStart(() => { runOnJS(holdCardDrag)(); });
+        const tap = Gesture.Tap()
+            .maxDistance(12)
+            .onEnd(() => { runOnJS(tapCardDrag)(); });
+        return Gesture.Exclusive(pan, hold, tap);
+    }, [startCardDrag, moveCardDrag, endCardDrag, holdCardDrag, tapCardDrag]);
+
     const displayPct = masterPct ?? livePct;
 
     const cardPan = useRef(PanResponder.create({
-        // Claim ALL touches within this card — we resolve tap vs swipe ourselves
-        onStartShouldSetPanResponder:        () => true,
-        onStartShouldSetPanResponderCapture: () => true,
-        onMoveShouldSetPanResponder:         () => true,
+        // iPhone claims the card and sorts tap, hold, and sideways drag itself.
+        // Android leaves an up-or-down move to the page scroll, and only takes
+        // a clear sideways drag so scrolling does not change the brightness.
+        onStartShouldSetPanResponder: () => Platform.OS !== 'android',
+        onStartShouldSetPanResponderCapture: () => Platform.OS !== 'android',
+        onMoveShouldSetPanResponder: () => Platform.OS !== 'android',
+        onMoveShouldSetPanResponderCapture: (_, gesture) => (
+            Platform.OS === 'android'
+            && Math.abs(gesture.dx) > 18
+            && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.8
+        ),
+        onPanResponderTerminationRequest: () => !(Platform.OS === 'android' && scrollLocked.current),
 
         onPanResponderGrant: (e) => {
             isDragging.current         = true;
-            isTap.current              = true;
+            isTap.current              = Platform.OS !== 'android';
             longPressTriggered.current = false;
             startPageX.current         = e.nativeEvent.pageX;
             startPageY.current         = e.nativeEvent.pageY;
             startBrightness.current    = latestBrightness.current;
+
+            if (Platform.OS === 'android') {
+                if (!scrollLocked.current) {
+                    scrollLocked.current = true;
+                    onSliderDragStartRef.current?.();
+                }
+                return;
+            }
 
             // Start long-press timer — fires color modal after 500ms if finger hasn't moved
             if (longPressTimer.current) clearTimeout(longPressTimer.current);
@@ -603,13 +722,21 @@ function ExpandedLightCard({
             }, 500);
         },
 
-        onPanResponderMove: (e) => {
-            const dx = e.nativeEvent.pageX - startPageX.current;
-            const dy = e.nativeEvent.pageY - startPageY.current;
+        onPanResponderMove: (e, gesture) => {
+            const dx = Platform.OS === 'android'
+                ? gesture.dx
+                : e.nativeEvent.pageX - startPageX.current;
+            const dy = Platform.OS === 'android'
+                ? gesture.dy
+                : e.nativeEvent.pageY - startPageY.current;
+            const sideways = Platform.OS === 'android'
+                ? Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.8
+                : Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy);
 
             // Only treat as brightness drag once the finger clearly moved horizontally
-            if (Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy)) {
+            if (sideways) {
                 isTap.current = false;
+                suppressTap.current = true;
                 if (!scrollLocked.current) {
                     scrollLocked.current = true;
                     onSliderDragStartRef.current?.();
@@ -629,8 +756,10 @@ function ExpandedLightCard({
             }
         },
 
-        onPanResponderRelease: (e) => {
+        onPanResponderRelease: () => {
+            const wasTap = isTap.current;
             isDragging.current = false;
+            isTap.current = true;
             setIsDragging(false);
             if (scrollLocked.current) {
                 scrollLocked.current = false;
@@ -644,18 +773,22 @@ function ExpandedLightCard({
                 // Long press already fired — do nothing on release
                 return;
             }
-            if (isTap.current) {
+            if (wasTap) {
+                if (Platform.OS === 'android') return;
                 // Quick tap → always toggle
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 onToggleRef.current?.(entityRef.current, stateRef.current);
             } else if (hasBrightRef.current && isOnRef.current) {
                 // Brightness drag ended — send single HA call
+                suppressTap.current = true;
                 onBrightRef.current?.(entityRef.current, Math.round(latestBrightness.current));
+                setTimeout(() => { suppressTap.current = false; }, 300);
             }
         },
 
         onPanResponderTerminate: () => {
             isDragging.current = false;
+            isTap.current = true;
             setIsDragging(false);
             if (scrollLocked.current) {
                 scrollLocked.current = false;
@@ -668,12 +801,11 @@ function ExpandedLightCard({
         },
     })).current;
 
-    return (
-        <LinearGradient colors={border.colors} start={border.start} end={border.end} style={styles.cardBorder}>
+    const cardBody = (
             <View
                 style={[styles.cardInner, !isOn && styles.cardInnerOff]}
                 onLayout={e => { cardW.current = e.nativeEvent.layout.width; }}
-                {...cardPan.panHandlers}
+                {...(Platform.OS === 'android' ? {} : cardPan.panHandlers)}
             >
                 {/* Brightness fill grows from the physical left, same as English. */}
                 {isOn && hasBrightness && displayPct > 0 && (
@@ -693,7 +825,6 @@ function ExpandedLightCard({
                     </View>
                 )}
 
-                {/* Card content */}
                 <View style={styles.cardTouch}>
                     <View style={[styles.cardIcon, { backgroundColor: iconBg }]}>
                         <LightTypeIcon
@@ -713,7 +844,43 @@ function ExpandedLightCard({
                     </View>
                 </View>
             </View>
+    );
+
+    return (
+        <LinearGradient colors={border.colors} start={border.start} end={border.end} style={styles.cardBorder}>
+            {Platform.OS === 'android' && androidCardGesture ? (
+                <GestureDetector gesture={androidCardGesture}>{cardBody}</GestureDetector>
+            ) : cardBody}
         </LinearGradient>
+    );
+}
+
+function LightModalHost({ openRef, onToggle, onBrightnessChange, onColorTempChange, onRgbChange }) {
+    const [colorModalLight, setColorModalLight] = useState(null);
+    openRef.current = (tappedLight, cap) => {
+        setColorModalLight({ light: tappedLight, colorCapability: cap });
+    };
+    if (!colorModalLight) return null;
+    return (
+        <LightControlModal
+            visible
+            onClose={() => setColorModalLight(null)}
+            light={colorModalLight.light}
+            colorCapability={colorModalLight.colorCapability}
+            onUpdate={(entityId, payload) => {
+                if (payload.toggle) {
+                    onToggle?.(entityId, colorModalLight.light.stateObj.state);
+                    return;
+                }
+                if (payload.brightness !== undefined) {
+                    onBrightnessChange?.(entityId, payload.brightness);
+                } else if (payload.kelvin !== undefined) {
+                    onColorTempChange?.(entityId, payload.kelvin);
+                } else if (payload.rgb_color !== undefined) {
+                    onRgbChange?.(entityId, payload.rgb_color);
+                }
+            }}
+        />
     );
 }
 
@@ -731,6 +898,9 @@ export default function LightsGroupCard({
     variant = 'default',
 }) {
     const isTabletSplit = variant === 'tabletSplit';
+    const { isTablet, isLandscape } = useDeviceType();
+    // Phone stays stacked. Tablet, including Android landscape under 768, puts CCT and RGB on one row.
+    const tabletColorRow = isTabletSplit || isTablet || (Platform.OS === 'android' && isLandscape);
     // A lamp whose power switch is off is off. Do not average it or send it color.
     const lights = useMemo(() => (
         (Array.isArray(sourceLights) ? sourceLights : [])
@@ -767,7 +937,7 @@ export default function LightsGroupCard({
     );
 
     const [expanded, setExpanded] = useState(false);
-    const [colorModalLight, setColorModalLight] = useState(null); // { light, colorCapability }
+    const openColorModalRef = useRef(() => {});
 
     const hasAdaptive = !!(adaptiveLighting?.areaId || adaptiveLighting?.main?.entity_id);
 
@@ -955,13 +1125,9 @@ export default function LightsGroupCard({
     }, [lights, allEntities, roomName]);
 
     const hasCCT = controllableLights.some((l) => isCctRoomLight(l, mappingFor(l)));
-    const hasRgbOn = controllableLights.some((l) => {
-        if (l.stateObj?.state !== 'on' || !isRgbRoomLight(l, mappingFor(l))) return false;
-        const mode = l.stateObj?.attributes?.color_mode;
-        if (mode === 'hs' || mode === 'xy' || mode === 'rgb' || mode === 'rgbw' || mode === 'rgbww') return true;
-        // A CCT light that also lists RGB is not an RGB light while it is in white mode.
-        return !isCctRoomLight(l, mappingFor(l));
-    });
+    const rgbOnCount = controllableLights.filter(
+        (l) => l.stateObj?.state === 'on' && isRgbRoomLight(l, mappingFor(l)),
+    ).length;
 
     /** Show brightness slider when any room light supports brightness (on or off). */
     const hasDimmableLights = controllableLights.some((l) => supportsBrightnessFor(l));
@@ -973,7 +1139,8 @@ export default function LightsGroupCard({
     );
 
     const showCCTSlider = hasCCT && !adaptiveLinked;
-    const showRGBSlider = hasRgbOn && !adaptiveLinked;
+    const showRGBSlider = rgbOnCount >= 1 && !adaptiveLinked;
+    const pairColorSliders = tabletColorRow && showCCTSlider && showRGBSlider;
 
     // ── Last-known brightness per light ──────────────────────────────────
     // Updated whenever a light is ON and has brightness.
@@ -1181,13 +1348,24 @@ export default function LightsGroupCard({
     const onLightsCount = countActiveCountableLights(lights);
     const gridLights = useMemo(() => filterCountableLights(lights), [lights]);
 
-    const colorTargets = useCallback((kind) => controllableLights
-        .filter((l) => {
-            if (l.stateObj?.state !== 'on' || isMasterControllerLight(l)) return false;
-            if (kind === 'rgb') return isRgbRoomLight(l, mappingFor(l));
-            return isCctRoomLight(l, mappingFor(l));
-        })
-        .map((l) => l.entity_id), [controllableLights, mappingFor]);
+    const colorTargets = useCallback((kind) => {
+        // The room RGB slider must hit the same lights the cards control.
+        // A group helper in the full list can take the color command and leave
+        // the bulb unchanged.
+        const source = kind === 'rgb' ? gridLights : controllableLights;
+        const ids = [];
+        source.forEach((l) => {
+            if ((l.stateObj?.state ?? l.state) !== 'on' || isMasterControllerLight(l)) return;
+            if (kind === 'rgb') {
+                if (!isRgbRoomLight(l, mappingFor(l))) return;
+                ids.push(l.entity_id);
+                getLightGroupMemberIds(l).forEach((id) => ids.push(id));
+                return;
+            }
+            if (isCctRoomLight(l, mappingFor(l))) ids.push(l.entity_id);
+        });
+        return [...new Set(ids)];
+    }, [gridLights, controllableLights, mappingFor]);
 
     const postRoomControl = useCallback(async (body) => {
         if (!masterControllerEntity || !areaId || !body?.entity_ids?.length) return false;
@@ -1234,11 +1412,16 @@ export default function LightsGroupCard({
                 brightness: rounded,
             });
             onAdaptiveManualColor?.();
-            if (ok) return;
-            console.error('[Lights] brightness request failed', {
-                brightness: rounded,
-                entity_ids: dimmableLights.map((l) => l.entity_id),
-            });
+            // The house call can succeed while a color bulb ignores brightness
+            // on its own. Command each light from here as well.
+            dimmableLights.forEach((l) => onBrightnessChange?.(l.entity_id, rounded));
+            if (!ok) {
+                console.error('[Lights] brightness request failed', {
+                    brightness: rounded,
+                    entity_ids: dimmableLights.map((l) => l.entity_id),
+                });
+            }
+            return;
         }
 
         const getBrightness = (l) =>
@@ -1327,8 +1510,7 @@ export default function LightsGroupCard({
         const ok = masterControllerEntity
             ? await postRoomControl({ entity_ids: targets, color_temp_kelvin: kelvin })
             : false;
-        if (ok) return;
-        if (masterControllerEntity) {
+        if (!ok && masterControllerEntity) {
             console.error('[Lights] color temperature request failed', { kelvin, entity_ids: targets });
         }
         targets.forEach((entityId) => onColorTempChange?.(entityId, kelvin));
@@ -1347,18 +1529,16 @@ export default function LightsGroupCard({
             return;
         }
         setRgbSync({ hue, ids: targets });
-        const ok = masterControllerEntity
-            ? await postRoomControl({ entity_ids: targets, rgb_color: rgb })
-            : false;
-        if (ok) return;
-        if (masterControllerEntity) {
-            console.error('[Lights] rgb request failed', { hue: Math.round(hue), entity_ids: targets });
-        }
         targets.forEach((entityId) => onRgbChange?.(entityId, rgb));
-    }, [onRgbChange, adaptiveLinked, onAdaptiveManualColor, resolveRgbTargets, masterControllerEntity, postRoomControl]);
+    }, [onRgbChange, adaptiveLinked, onAdaptiveManualColor, resolveRgbTargets]);
 
     const toggle = () => {
-        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        // Android layout animation runs across the whole room and waits on
+        // every light card. Open and close immediately there. iPhone keeps
+        // the short ease.
+        if (Platform.OS !== 'android') {
+            LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        }
         setExpanded(v => !v);
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     };
@@ -1392,7 +1572,6 @@ export default function LightsGroupCard({
                 value={masterCCTPct}
                 colors={['#FFD000', '#FFE082', '#FFF8E1', '#D6F5FF', '#A8CFFF']}
                 thumbColor={cctThumbColor}
-                loading={!!cctSync}
                 onChange={setMasterCCTPct}
                 onDragStart={() => {
                     blockSync(cctBlocked, cctBlockTimer);
@@ -1527,7 +1706,7 @@ export default function LightsGroupCard({
                 <View style={[styles.spectrumBlock, isTabletSplit && styles.spectrumBlockTabletSplit]}>
                     <BrightnessSlider
                         value={masterBrightness}
-                        loading={!!brightSync}
+                        loading={false}
                         onChange={setMasterBrightness}
                         onDragStart={() => {
                             blockSync(brightnessBlocked, brightnessBlockTimer);
@@ -1559,6 +1738,37 @@ export default function LightsGroupCard({
                 </View>
             )}
 
+            {pairColorSliders ? (
+                <View style={styles.spectrumPairRow}>
+                    <View style={styles.spectrumPairItem}>
+                        {cctSpectrumSlider(true)}
+                    </View>
+                    <View style={styles.spectrumPairItem}>
+                        <Text style={[styles.cctKelvinLabel, styles.cctKelvinSpacer]} accessibilityElementsHidden>
+                            {' '}
+                        </Text>
+                        <SpectrumSlider
+                            value={masterRGBPct}
+                            colors={[
+                                '#FF0000', '#FF8000', '#FFFF00',
+                                '#00FF00', '#00FFFF', '#0000FF',
+                                '#8000FF', '#FF0080', '#FF0000',
+                            ]}
+                            thumbColor={rgbThumbColor}
+                            loading={false}
+                            onChange={setMasterRGBPct}
+                            onDragStart={() => {
+                                blockSync(rgbBlocked, rgbBlockTimer);
+                                onSliderDragStart?.();
+                            }}
+                            onDragEnd={onSliderDragEnd}
+                            onRelease={handleRGBRelease}
+                            compact
+                        />
+                    </View>
+                </View>
+            ) : (
+                <>
             {showCCTSlider && cctSpectrumSlider(isTabletSplit)}
 
             {showRGBSlider && (
@@ -1570,7 +1780,7 @@ export default function LightsGroupCard({
                         '#8000FF', '#FF0080', '#FF0000',
                     ]}
                     thumbColor={rgbThumbColor}
-                    loading={!!rgbSync}
+                    loading={false}
                     onChange={setMasterRGBPct}
                     onDragStart={() => {
                         blockSync(rgbBlocked, rgbBlockTimer);
@@ -1580,6 +1790,8 @@ export default function LightsGroupCard({
                     onRelease={handleRGBRelease}
                     compact={isTabletSplit}
                 />
+            )}
+                </>
             )}
 
                 <View style={styles.grid}>
@@ -1595,7 +1807,7 @@ export default function LightsGroupCard({
                                 onColorTap={(tappedLight, detectedCapability) => {
                                     const m = mappingFor(tappedLight);
                                     const cap = detectedCapability || m?.colorCapability || null;
-                                    setColorModalLight({ light: tappedLight, colorCapability: cap });
+                                    openColorModalRef.current(tappedLight, cap);
                                 }}
                                 masterBrightness={activeMasterBrightness}
                                 onSliderDragStart={onSliderDragStart}
@@ -1607,28 +1819,13 @@ export default function LightsGroupCard({
                 </>
             )}
 
-            {/* Per-light color control modal */}
-            {colorModalLight && (
-                <LightControlModal
-                    visible={!!colorModalLight}
-                    onClose={() => setColorModalLight(null)}
-                    light={colorModalLight.light}
-                    colorCapability={colorModalLight.colorCapability}
-                    onUpdate={(entityId, payload) => {
-                        if (payload.toggle) {
-                            onToggle?.(entityId, colorModalLight.light.stateObj.state);
-                            return;
-                        }
-                        if (payload.brightness !== undefined) {
-                            onBrightnessChange?.(entityId, payload.brightness);
-                        } else if (payload.kelvin !== undefined) {
-                            onColorTempChange?.(entityId, payload.kelvin);
-                        } else if (payload.rgb_color !== undefined) {
-                            onRgbChange?.(entityId, payload.rgb_color);
-                        }
-                    }}
-                />
-            )}
+            <LightModalHost
+                openRef={openColorModalRef}
+                onToggle={onToggle}
+                onBrightnessChange={onBrightnessChange}
+                onColorTempChange={onColorTempChange}
+                onRgbChange={onRgbChange}
+            />
             </View>
         </View>
     );
@@ -1732,6 +1929,18 @@ const styles = StyleSheet.create({
     },
     spectrumBlockTabletSplit: {
         marginBottom: 6,
+    },
+    spectrumPairRow: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: 14,
+    },
+    spectrumPairItem: {
+        flex: 1,
+        minWidth: 0,
+    },
+    cctKelvinSpacer: {
+        opacity: 0,
     },
     sunReflectivePill: {
         flexDirection: 'row',

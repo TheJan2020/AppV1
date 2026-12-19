@@ -1,14 +1,15 @@
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
-import { View, Text, ActivityIndicator } from 'react-native';
+import { View, Text, ActivityIndicator, Platform } from 'react-native';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { HAService } from '../services/ha';
 import RoomDetailView from '../components/DashboardV2/RoomDetailView';
 import { peekRoomPageBootstrap } from '../utils/roomPageBootstrap';
+import { setCoverHideEndMotion } from '../utils/coverWindows';
 import { areasChosenInAdmin, mergeIncomingBadgeConfig } from '../utils/roomAreas';
 import { mergeRegistryAreaStamps } from '../services/haBackendCache';
 import { useRoomAreaEntities } from '../hooks/useRoomAreaEntities';
-import { applyHaStateChangedEvent, applyClimateServiceToEntity } from '../utils/haEntityMerge';
+import { applyHaStateChangedEvent, applyClimateServiceToEntity, applyLightServiceToEntity, foldHaStateEvents, pushHaEvent, rememberLightCommand } from '../utils/haEntityMerge';
 import { HA_STATUS, ADMIN_STATUS } from '../utils/haEntityHealth';
 import { useHaSystemHealth } from '../hooks/useHaSystemHealth';
 import { fetchEnrichedLightMappings } from '../utils/lightMappingsClient';
@@ -46,8 +47,8 @@ export default function RoomPage() {
     const [lightMappings, setLightMappings] = useState(() => initialPayload?.lightMappings ?? []);
     const [sensorMappings] = useState(() => initialPayload?.sensorMappings ?? []);
     const [entityVisibility] = useState(() => initialPayload?.entityVisibility ?? []);
-    const [coverMappings] = useState(() => initialPayload?.coverMappings ?? []);
-    const [coverWindows] = useState(() => initialPayload?.coverWindows ?? []);
+    const [coverMappings, setCoverMappings] = useState(() => initialPayload?.coverMappings ?? []);
+    const [coverWindows, setCoverWindows] = useState(() => initialPayload?.coverWindows ?? []);
     const [mediaMappings] = useState(() => initialPayload?.mediaMappings ?? []);
     const [climateMappings] = useState(() => initialPayload?.climateMappings ?? []);
     const [showPreferenceButton, setShowPreferenceButton] = useState(true);
@@ -57,6 +58,9 @@ export default function RoomPage() {
     );
 
     const service = useRef(null);
+    const pendingStatesRef = useRef(new Map());
+    const flushTimerRef = useRef(null);
+    const watchIdsRef = useRef(null);
     const [connectionConfig, setConnectionConfig] = useState(() =>
         initialPayload
             ? {
@@ -160,7 +164,7 @@ export default function RoomPage() {
                 const eventData = data.event.data;
                 const newState = eventData.new_state;
                 if (!newState) return;
-                setEntities((prev) => {
+                const applyOne = (prev) => {
                     const index = prev.findIndex((e) => e.entity_id === newState.entity_id);
                     if (index !== -1) {
                         const next = [...prev];
@@ -168,11 +172,44 @@ export default function RoomPage() {
                         return next;
                     }
                     return [...prev, newState];
-                });
+                };
+                // iPhone updates immediately. Android groups a burst of HA events
+                // into one redraw so the room does not rebuild on every light tick.
+                if (Platform.OS !== 'android') {
+                    setEntities(applyOne);
+                    return;
+                }
+                const watch = watchIdsRef.current;
+                if (watch && watch.size > 0 && !watch.has(newState.entity_id)) return;
+                pushHaEvent(pendingStatesRef.current, eventData);
+                if (flushTimerRef.current) return;
+                flushTimerRef.current = setTimeout(() => {
+                    flushTimerRef.current = null;
+                    const batch = pendingStatesRef.current;
+                    pendingStatesRef.current = new Map();
+                    if (!batch.size) return;
+                    setEntities((prev) => {
+                        let next = prev;
+                        batch.forEach((events) => {
+                            const state = events?.[events.length - 1]?.new_state;
+                            if (!state?.entity_id) return;
+                            const index = next.findIndex((e) => e.entity_id === state.entity_id);
+                            if (next === prev) next = prev.slice();
+                            if (index !== -1) next[index] = foldHaStateEvents(next[index], events);
+                            else next.push(foldHaStateEvents(null, events));
+                        });
+                        return next;
+                    });
+                }, 400);
             }
         });
 
         return () => {
+            if (flushTimerRef.current) {
+                clearTimeout(flushTimerRef.current);
+                flushTimerRef.current = null;
+            }
+            pendingStatesRef.current = new Map();
             if (service.current) {
                 if (service.current.disconnect) {
                     service.current.disconnect();
@@ -191,9 +228,34 @@ export default function RoomPage() {
 
         authFetch(configUrl, { headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' } }, connectionConfig.token)
             .then(res => res.json())
-            .then(data => setBadgeConfig((prev) => mergeIncomingBadgeConfig(prev, data)))
+            .then((data) => {
+                setCoverHideEndMotion(data?.cover_hide_end_motion);
+                setBadgeConfig((prev) => mergeIncomingBadgeConfig(prev, data));
+            })
             .catch(e => console.log('[RoomPage] Error loading admin config:', e));
     }, [connectionConfig.loaded, connectionConfig.adminUrl, badgeConfig]);
+
+    // Curtain mappings (Forward/Backward, window, layer) were only a snapshot taken
+    // when the room opened. If it was empty or stale, windows and reversed curtains
+    // behaved wrongly until the app restarted. Always load a fresh copy here.
+    useEffect(() => {
+        if (!connectionConfig.loaded || !connectionConfig.adminUrl) return undefined;
+        const adminUrl = connectionConfig.adminUrl;
+        const coverUrl = `${adminUrl.endsWith('/') ? adminUrl : `${adminUrl}/`}api/covers?t=${Date.now()}`;
+        const abort = new AbortController();
+        authFetch(coverUrl, { signal: abort.signal, headers: { 'Cache-Control': 'no-cache' } }, connectionConfig.token)
+            .then((res) => res.json())
+            .then((data) => {
+                if (data?.success && Array.isArray(data.covers)) {
+                    setCoverMappings(data.covers);
+                    setCoverWindows(Array.isArray(data.windows) ? data.windows : []);
+                }
+            })
+            .catch((e) => {
+                if (e?.name !== 'AbortError') console.log('[RoomPage] Cover mappings error:', e?.message || e);
+            });
+        return () => abort.abort();
+    }, [connectionConfig.loaded, connectionConfig.adminUrl, connectionConfig.token]);
 
     useEffect(() => {
         if (appRole || !connectionConfig.loaded || !connectionConfig.adminUrl) return undefined;
@@ -253,6 +315,31 @@ export default function RoomPage() {
         if (!systemHealth.canControlHa) {
             return Promise.reject(new Error('Home Assistant is not connected'));
         }
+        if (domain === 'light' && data?.entity_id) {
+            rememberLightCommand(data.entity_id, serviceName, data);
+            pendingStatesRef.current.delete(data.entity_id);
+            setEntities((prev) =>
+                prev.map((e) =>
+                    e.entity_id === data.entity_id
+                        ? applyLightServiceToEntity(e, serviceName, data)
+                        : e,
+                ),
+            );
+        }
+        if ((domain === 'switch' || domain === 'input_boolean') && data?.entity_id) {
+            pendingStatesRef.current.delete(data.entity_id);
+            setEntities((prev) =>
+                prev.map((e) => {
+                    if (e.entity_id !== data.entity_id) return e;
+                    let state = e.state;
+                    if (serviceName === 'turn_on') state = 'on';
+                    else if (serviceName === 'turn_off') state = 'off';
+                    else if (serviceName === 'toggle') state = e.state === 'on' ? 'off' : 'on';
+                    else return e;
+                    return { ...e, state };
+                }),
+            );
+        }
         if (domain === 'climate' && data?.entity_id) {
             setEntities((prev) =>
                 prev.map((e) =>
@@ -299,6 +386,52 @@ export default function RoomPage() {
         badgeConfig,
         appRole,
     });
+
+    useEffect(() => {
+        if (Platform.OS !== 'android') return;
+        const ids = new Set();
+        const add = (list) => {
+            if (!Array.isArray(list)) return;
+            for (const item of list) {
+                const id = item?.entity_id;
+                if (id) ids.add(id);
+                const members = item?.stateObj?.attributes?.entity_id;
+                if (Array.isArray(members)) members.forEach((member) => ids.add(member));
+            }
+        };
+        add(lights);
+        add(fans);
+        add(climates);
+        add(covers);
+        add(medias);
+        add(musicMedias);
+        add(cameras);
+        add(sensors);
+        add(doors);
+        add(switches);
+        add(automations);
+        add(scripts);
+        add(booleans);
+        const areas = new Set();
+        if (area_id) areas.add(area_id);
+        (areaTabs || []).forEach((tab) => {
+            if (tab?.key) areas.add(tab.key);
+        });
+        const deviceArea = new Map();
+        for (const device of registryDevices || []) {
+            if (device?.id && device.area_id) deviceArea.set(device.id, device.area_id);
+        }
+        for (const reg of registryEntities || []) {
+            if (!reg?.entity_id) continue;
+            const area = reg.area_id || deviceArea.get(reg.device_id);
+            if (area && areas.has(area)) ids.add(reg.entity_id);
+        }
+        watchIdsRef.current = ids;
+    }, [
+        area_id, areaTabs, lights, fans, climates, covers, medias, musicMedias,
+        cameras, sensors, doors, switches, automations, scripts, booleans,
+        registryDevices, registryEntities,
+    ]);
 
     if (loading) {
         return (

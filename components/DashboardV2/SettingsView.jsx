@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, memo, useSyncExternalStore } from 'react';
 import { View, Text, TouchableOpacity, Pressable, StyleSheet, ScrollView, FlatList, TextInput, Alert, ActivityIndicator, Switch, Platform } from 'react-native';
 import { Colors } from '../../constants/Colors';
-import { Map as MapIcon, Layers, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, User, LogOut, Brain, Check, Save, Bell, Settings, Play, Wifi, Clock, BarChart2, ScrollText, Database, Activity, Smartphone, Heart, Sparkles, Monitor, LayoutGrid, Timer, Home, Users, ShieldCheck, UserRound, Languages, Search } from 'lucide-react-native';
+import { Map as MapIcon, Layers, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, User, LogOut, Brain, Check, Save, Bell, Settings, Play, Wifi, Clock, BarChart2, ScrollText, Database, Activity, Smartphone, Heart, Sparkles, Monitor, LayoutGrid, Timer, Home, Users, ShieldCheck, UserRound, Languages, Search, PhoneCall } from 'lucide-react-native';
 import { haEntityDisplayName } from '../../utils/haEntityName';
 import { router } from 'expo-router';
 import { AIService } from '../../services/ai';
@@ -81,7 +81,7 @@ function LanguageSetting() {
                     </View>
                     <View style={{ flex: 1, paddingRight: 8 }}>
                         <Text style={styles.itemName}>Language</Text>
-                        <Text style={styles.itemSub}>Arabic translates the app and names from Home Assistant. The layout flips after a restart.</Text>
+                        <Text style={styles.itemSub}>Arabic translates the app and names from Home Assistant.</Text>
                     </View>
                 </View>
                 <View style={styles.langChoices}>
@@ -425,6 +425,8 @@ function SettingsView({
     const [intercomNote, setIntercomNote] = useState('');
 
     const loadIntercomRecipients = async () => {
+        // Intercom disabled for now.
+        return;
         if (!adminUrl) return;
         setIntercomLoading(true);
         setIntercomNote('');
@@ -455,12 +457,14 @@ function SettingsView({
         }
     };
 
-    // Intercom recipients disabled for now.
+    // Intercom disabled for now so Settings does not poll the door-call APIs.
     // useEffect(() => {
     //     if (adminUrl) loadIntercomRecipients();
     // }, [adminUrl]);
 
     const saveIntercomRecipients = async (restricted, ids) => {
+        // Intercom disabled for now.
+        return;
         if (!adminUrl) return;
         setIntercomSaving(true);
         try {
@@ -1420,8 +1424,7 @@ function SettingsView({
                 ) : null}
             </View> : null}
 
-            {/* Intercom settings disabled for now.
-            {intercomConfigured ? (
+            {false && intercomConfigured ? (
             <View style={styles.section}>
                 <TouchableOpacity
                     style={styles.collapseHeader}
@@ -1523,7 +1526,6 @@ function SettingsView({
                 ) : null}
             </View>
             ) : null}
-            */}
 
             {/* Data & System section is not used right now — re-enable by
                 uncommenting this whole block.
@@ -1665,7 +1667,7 @@ function SettingsView({
                             </View>
                             <View>
                                 <Text style={styles.itemName}>Active Users History</Text>
-                                <Text style={styles.itemSub}>Recent app sessions by user and device (Owner)</Text>
+                                <Text style={styles.itemSub}>Recent app sessions by user, device, and IP (Owner)</Text>
                             </View>
                         </View>
                         <ChevronRight size={20} color={Colors.textDim} />

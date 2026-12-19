@@ -23,6 +23,7 @@ const SCREEN_W = Dimensions.get('window').width;
 const DEFAULT_CARD_W = (SCREEN_W - H_PAD - COL_GAP) / 2;
 
 const SNAPSHOT_MS = 600;
+const ANDROID_SNAPSHOT_MS = 1800;
 
 const STRIP_PRE_JS = `
   (function() {
@@ -62,26 +63,33 @@ const STRIP_PAGE_JS = `
   true;
 `;
 
-const CameraCard = ({ cam, frigateService, onPress, sensorIds = [], entityMap = {}, cardWidth, live = true }) => {
+const CameraCard = ({ cam, frigateService, onPress, sensorIds = [], entityMap = {}, cardWidth, live = true, startDelayMs = 0 }) => {
     const [streamError, setStreamError] = useState(false);
     const [useFrigateFallback, setUseFrigateFallback] = useState(false);
+    const [webStreamFailed, setWebStreamFailed] = useState(false);
     const haOnly = cam?.feed === 'ha' || cam?.source === 'ha';
     const isHACamera = cameraUsesHaFeed(cam) && !useFrigateFallback;
     // Android WebView does not play MJPEG; RN Image also drops auth headers.
+    // iPhone WebView also fires onError while an MJPEG stream is still playing,
+    // so a navigation error must not replace the picture.
     const haLive = isHACamera && !!frigateService?.haUrl && !!cam?.access_token;
-    const useSnapshot = !haLive && (Platform.OS === 'android' || isHACamera);
+    const useSnapshot = !haLive && (Platform.OS === 'android' || isHACamera || webStreamFailed);
     const frigateName = String(cam?.name || cam?.id || '').replace(/^camera\./, '');
     const streamUrl = isHACamera
         ? frigateService?.getHASnapshotUrl(cam.entity_id || cam.id)
         : useSnapshot
-            ? frigateService?.getSnapshotUrl(frigateName)
+            ? frigateService?.getSnapshotUrl(
+                frigateName,
+                Platform.OS === 'android' ? { height: 360 } : undefined,
+            )
             : frigateService?.getStreamUrl(frigateName);
     const headers = frigateService?.getMediaHeaders?.() || {};
 
     useEffect(() => {
         setStreamError(false);
         setUseFrigateFallback(false);
-    }, [cam?.id, cam?.entity_id, cam?.name, streamUrl]);
+        setWebStreamFailed(false);
+    }, [cam?.id, cam?.entity_id, cam?.name]);
 
     return (
         <TouchableOpacity
@@ -103,7 +111,8 @@ const CameraCard = ({ cam, frigateService, onPress, sensorIds = [], entityMap = 
                         uri={streamUrl}
                         headers={headers}
                         style={StyleSheet.absoluteFill}
-                        refreshMs={live ? SNAPSHOT_MS : 0}
+                        refreshMs={live ? (Platform.OS === 'android' ? ANDROID_SNAPSHOT_MS : SNAPSHOT_MS) : 0}
+                        startDelayMs={Platform.OS === 'android' ? startDelayMs : 0}
                         onLoad={() => setStreamError(false)}
                         onError={() => {
                             if (isHACamera && !haOnly) {
@@ -126,8 +135,9 @@ const CameraCard = ({ cam, frigateService, onPress, sensorIds = [], entityMap = 
                         javaScriptEnabled
                         injectedJavaScriptBeforeContentLoaded={STRIP_PRE_JS}
                         injectedJavaScript={STRIP_PAGE_JS}
-                        onError={() => setStreamError(true)}
-                        onHttpError={(e) => { if (e.nativeEvent.statusCode >= 400) setStreamError(true); }}
+                        onHttpError={(e) => {
+                            if (e.nativeEvent.statusCode >= 400) setWebStreamFailed(true);
+                        }}
                         onLoadStart={() => setStreamError(false)}
                     />
                 )
@@ -566,7 +576,7 @@ function HomeCameraStrip({
                         if (w > 0 && w !== gridWidth) setGridWidth(w);
                     }}
                 >
-                    {cameras.map(cam => {
+                    {cameras.map((cam, index) => {
                         const sensorIds = resolveSensorIds(cam, cameraSensors);
                         return (
                             <View key={cam.id || cam.name} style={[styles.gridCell, { width: cardWidth }]}>
@@ -578,6 +588,7 @@ function HomeCameraStrip({
                                     entityMap={entityMap}
                                     cardWidth={cardWidth}
                                     live={live}
+                                    startDelayMs={index * 400}
                                 />
                             </View>
                         );

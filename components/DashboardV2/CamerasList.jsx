@@ -30,12 +30,13 @@ function snapshotBase(cam, service, useHa) {
     return service.getSnapshotUrl(cam.name || cam.id, { height: GRID_SNAPSHOT_H });
 }
 
-function buildRows(cameras, columns) {
+function buildRows(cameras, columns, uniform = false) {
     const list = Array.isArray(cameras) ? cameras : [];
+    const cols = Math.max(1, columns);
     const rows = [];
-    if (columns > 2) {
-        for (let i = 0; i < list.length; i += columns) {
-            rows.push({ key: `r-${i}`, full: false, cams: list.slice(i, i + columns), startIndex: i });
+    if (uniform || cols > 2) {
+        for (let i = 0; i < list.length; i += cols) {
+            rows.push({ key: `r-${i}`, full: false, cams: list.slice(i, i + cols), startIndex: i });
         }
         return rows;
     }
@@ -128,7 +129,7 @@ const CameraPreview = memo(function CameraPreview({
                     <AuthedCameraImage
                         uri={base}
                         headers={headers}
-                        refreshMs={SNAPSHOT_MS}
+                        refreshMs={Platform.OS === 'android' ? 1600 : SNAPSHOT_MS}
                         startDelayMs={startDelayMs}
                         onLoad={() => {
                             setHasFrame(true);
@@ -179,6 +180,7 @@ function CamerasList({
     mediaBase = '',
     onCameraPress,
     columns = 2,
+    uniform = false,
     cameraSensors = {},
     entityMap = {},
     active = true,
@@ -188,8 +190,12 @@ function CamerasList({
     userName = '',
 }) {
     const isTabletGrid = columns > 2;
+    const packed = uniform || isTabletGrid;
     const tabletWidth = `${Math.floor(100 / columns) - 2}%`;
-    const rows = useMemo(() => buildRows(frigateCameras, columns), [frigateCameras, columns]);
+    const rows = useMemo(
+        () => buildRows(frigateCameras, columns, uniform),
+        [frigateCameras, columns, uniform],
+    );
     const [visibleRows, setVisibleRows] = useState(() => new Set([0, 1, 2]));
     const [watchers, setWatchers] = useState([]);
     const visibleRef = useRef(visibleRows);
@@ -269,7 +275,9 @@ function CamerasList({
             activeOpacity={0.85}
             style={[
                 styles.gridItem,
-                itemWidth ? { width: itemWidth } : (index < 2 && !isTabletGrid ? styles.fullWidth : styles.halfWidth),
+                packed
+                    ? styles.packedItem
+                    : (itemWidth ? { width: itemWidth } : (index < 2 && !isTabletGrid ? styles.fullWidth : styles.halfWidth)),
             ]}
         >
             <CameraPreview
@@ -282,7 +290,7 @@ function CamerasList({
                 entityMap={entityMap}
             />
             <View style={styles.cameraNameContainer}>
-                <Text style={styles.cameraName} numberOfLines={1}>
+                <Text style={styles.cameraName}>
                     {formatCameraName(cam.friendly_name || cam.name) || 'Camera'}
                 </Text>
                 {watcherLabelFor(cam) ? (
@@ -299,8 +307,8 @@ function CamerasList({
         const live = active && (!scrollable || index < PRELOAD_ROWS || visibleRows.has(index));
         const width = item.full ? '100%' : (isTabletGrid ? tabletWidth : '48%');
         return (
-            <View style={styles.row}>
-                {item.cams.map((cam, camIndex) => renderCam(cam, item.startIndex + camIndex, live, width))}
+            <View style={[styles.row, packed && styles.packedRow]}>
+                {item.cams.map((cam, camIndex) => renderCam(cam, item.startIndex + camIndex, live, packed ? null : width))}
             </View>
         );
     };
@@ -328,9 +336,14 @@ function CamerasList({
     return (
         <View style={styles.container}>
             {rows.map((item) => (
-                <View key={item.key} style={styles.row}>
+                <View key={item.key} style={[styles.row, packed && styles.packedRow]}>
                     {item.cams.map((cam, camIndex) => (
-                        renderCam(cam, item.startIndex + camIndex, active, item.full ? '100%' : (isTabletGrid ? tabletWidth : '48%'))
+                        renderCam(
+                            cam,
+                            item.startIndex + camIndex,
+                            active,
+                            packed ? null : (item.full ? '100%' : (isTabletGrid ? tabletWidth : '48%')),
+                        )
                     ))}
                 </View>
             ))}
@@ -351,8 +364,15 @@ const styles = StyleSheet.create({
         gap: 12,
         marginBottom: 8,
     },
+    packedRow: {
+        flexWrap: 'nowrap',
+    },
     gridItem: {
         marginBottom: 8,
+    },
+    packedItem: {
+        flex: 1,
+        minWidth: 0,
     },
     fullWidth: {
         width: '100%',

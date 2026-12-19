@@ -114,7 +114,7 @@ export async function fetchIntercomClient(adminUrl, userId) {
     if (!base) return { enabled: false, sip: null };
     const qs = userId ? `?userId=${encodeURIComponent(userId)}` : '';
     const data = await optionalIntercomFetch(`${base}api/intercom/client${qs}`);
-    if (!data || data.enabled !== true || !data.sip) return { enabled: false, sip: null };
+    if (!data || data.enabled !== true) return { enabled: false, public: data?.public || null };
     return { enabled: true, ...data };
 }
 

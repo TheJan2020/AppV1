@@ -1,16 +1,18 @@
 import Constants from 'expo-constants';
 import * as Device from 'expo-device';
-import { AppState, Platform } from 'react-native';
+import { Platform } from 'react-native';
+// Intercom disabled for now.
+// import { AppState, Platform } from 'react-native';
 import { getAdminUrl, getHaToken } from '../utils/storage';
 import * as SecureStore from 'expo-secure-store';
-// Intercom disabled for now. Do not load the native VoIP module.
+// Intercom disabled for now so push registration does not load the native call module.
 // import IntercomCall from '../modules/expo-intercom-call';
 const IntercomCall = {
-    isAvailable: () => false,
     getVoipToken: () => '',
-    addListener: () => ({ remove() {} }),
+    isAvailable: () => false,
     reportIncoming: () => {},
     endCall: () => {},
+    addListener: () => ({ remove() {} }),
 };
 
 const isExpoGo = Constants.appOwnership === 'expo'
@@ -23,18 +25,19 @@ try {
         handleNotification: async (notification) => {
             const type = notification?.request?.content?.data?.type;
             const isIntercom = type === 'intercom';
-            const event = notification?.request?.content?.data?.event;
+            // Intercom disabled for now.
+            // const event = notification?.request?.content?.data?.event;
             const level = notification?.request?.content?.data?.level;
             const isAlert = level === 'red' || level === 'yellow' || level === 'green'
                 || notification?.request?.content?.data?.entity_notification === true;
-            const inApp = AppState.currentState === 'active';
-            const showIntercom = isIntercom && event === 'ringing' && !inApp;
+            // const inApp = AppState.currentState === 'active';
+            // const showIntercom = isIntercom && event === 'ringing' && !inApp;
             const showAlert = isAlert && !isIntercom;
-            const showSystem = showIntercom || showAlert;
+            const showSystem = showAlert;
             return {
                 shouldShowAlert: showSystem,
                 shouldPlaySound: showSystem,
-                shouldSetBadge: isIntercom && event === 'ringing',
+                shouldSetBadge: false,
                 shouldShowBanner: showSystem,
                 shouldShowList: showSystem,
             };
@@ -62,13 +65,12 @@ let lastRegisteredKey = '';
 let lastKnownUserId = '';
 async function registerTokenWithBackend(token, voipToken) {
     const adminUrl = await getAdminUrl();
-    const voip = String(voipToken || IntercomCall.getVoipToken() || '').trim();
+    // Intercom disabled for now.
+    // const voip = String(voipToken || IntercomCall.getVoipToken() || '').trim();
+    const voip = '';
     const expo = String(token || lastExpoToken || '').trim();
     const rowToken = expo || (voip ? `voip:${voip}` : '');
     if (!adminUrl || !rowToken) return;
-    // Skip firing a `voip:…`-only registration once we already have (or are
-    // about to have) the real Expo token — avoids two near-simultaneous
-    // requests racing each other on the backend's unique voipToken column.
     if (rowToken.startsWith('voip:') && lastExpoToken) return;
     const dedupeKey = `${rowToken}|${voip}`;
     if (dedupeKey === lastRegisteredKey) return;
@@ -95,53 +97,57 @@ async function registerTokenWithBackend(token, voipToken) {
 }
 
 function maybeReportAndroidIncoming(data) {
-    if (Platform.OS !== 'android') return;
-    if (!IntercomCall.isAvailable()) return;
-    if (data?.type !== 'intercom' || data?.event !== 'ringing') return;
-    if (AppState.currentState === 'active') return;
-    IntercomCall.reportIncoming(data.callId || '', data.label || 'Front door');
+    // Intercom disabled for now.
+    return;
+    // if (Platform.OS !== 'android') return;
+    // if (!IntercomCall.isAvailable()) return;
+    // if (data?.type !== 'intercom' || data?.event !== 'ringing') return;
+    // if (AppState.currentState === 'active') return;
+    // IntercomCall.reportIncoming(data.callId || '', data.label || 'Front door', data.audioId || '');
 }
 
 export function startNativeIncomingCalls() {
-    // Intercom / VoIP incoming calls disabled for now.
+    // Intercom disabled for now.
     return;
-    if (nativeStarted) return;
-    nativeStarted = true;
-    IntercomCall.addListener('onVoipToken', ({ token } = {}) => {
-        if (!token) return;
-        registerTokenWithBackend(lastExpoToken || `voip:${token}`, token).catch(() => {});
-    });
-    if (!Notifications) return;
-    Notifications.addNotificationReceivedListener((notification) => {
-        const data = notification?.request?.content?.data;
-        maybeReportAndroidIncoming(data);
-        if (data?.type === 'intercom' && (data.event === 'answered' || data.event === 'ended')) {
-            const owner = String(data.answeredByUserId || '');
-            // An "answered" notice for this phone must not cut its own mic.
-            if (data.event === 'answered' && owner && lastKnownUserId && owner === lastKnownUserId) return;
-            IntercomCall.endCall(data.event === 'ended' ? 'remote' : 'answered');
-        }
-    });
+    // if (nativeStarted) return;
+    // nativeStarted = true;
+    // IntercomCall.addListener('onVoipToken', ({ token } = {}) => {
+    //     if (!token) return;
+    //     registerTokenWithBackend(lastExpoToken || `voip:${token}`, token).catch(() => {});
+    // });
+    // if (!Notifications) return;
+    // Notifications.addNotificationReceivedListener((notification) => {
+    //     const data = notification?.request?.content?.data;
+    //     maybeReportAndroidIncoming(data);
+    //     if (data?.type === 'intercom' && (data.event === 'answered' || data.event === 'ended')) {
+    //         const owner = String(data.answeredByUserId || '');
+    //         if (data.event === 'answered' && owner && lastKnownUserId && owner === lastKnownUserId) return;
+    //         IntercomCall.endCall(data.event === 'ended' ? 'remote' : 'answered');
+    //     }
+    // });
 }
 
 export async function registerForPushNotificationsAsync() {
-    startNativeIncomingCalls();
-    const voipNow = IntercomCall.getVoipToken() || '';
-    if (voipNow) {
-        registerTokenWithBackend(lastExpoToken || `voip:${voipNow}`, voipNow).catch(() => {});
-    }
+    // Intercom disabled for now.
+    // startNativeIncomingCalls();
+    // const voipNow = IntercomCall.getVoipToken() || '';
+    const voipNow = '';
+    // if (voipNow) {
+    //     registerTokenWithBackend(lastExpoToken || `voip:${voipNow}`, voipNow).catch(() => {});
+    // }
     if (!Notifications) return voipNow || undefined;
     try {
         if (Platform.OS === 'android') {
-            await Notifications.setNotificationChannelAsync('intercom', {
-                name: 'Door intercom',
-                importance: Notifications.AndroidImportance.MAX,
-                vibrationPattern: [0, 800, 400, 800, 400, 800, 400, 800, 400, 800],
-                sound: 'default',
-                enableVibrate: true,
-                lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
-                bypassDnd: true,
-            });
+            // Intercom disabled for now.
+            // await Notifications.setNotificationChannelAsync('intercom', {
+            //     name: 'Door intercom',
+            //     importance: Notifications.AndroidImportance.MAX,
+            //     vibrationPattern: [0, 800, 400, 800, 400, 800, 400, 800, 400, 800],
+            //     sound: 'default',
+            //     enableVibrate: true,
+            //     lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+            //     bypassDnd: true,
+            // });
             await Notifications.setNotificationChannelAsync('default', {
                 name: 'Notifications',
                 importance: Notifications.AndroidImportance.HIGH,
@@ -171,18 +177,19 @@ export async function registerForPushNotificationsAsync() {
         const token = tokenRes?.data;
         if (token) {
             lastExpoToken = token;
-            await registerTokenWithBackend(token, IntercomCall.getVoipToken() || voipNow);
-            if (Platform.OS === 'ios') {
-                let tries = 0;
-                const retry = setInterval(() => {
-                    tries += 1;
-                    const voip = IntercomCall.getVoipToken() || '';
-                    if (voip || tries >= 20) {
-                        clearInterval(retry);
-                        if (voip) registerTokenWithBackend(token, voip).catch(() => {});
-                    }
-                }, 1000);
-            }
+            await registerTokenWithBackend(token, '');
+            // Intercom disabled for now — do not poll the VoIP token.
+            // if (Platform.OS === 'ios') {
+            //     let tries = 0;
+            //     const retry = setInterval(() => {
+            //         tries += 1;
+            //         const voip = IntercomCall.getVoipToken() || '';
+            //         if (voip || tries >= 20) {
+            //             clearInterval(retry);
+            //             if (voip) registerTokenWithBackend(token, voip).catch(() => {});
+            //         }
+            //     }, 1000);
+            // }
         }
         return token;
     } catch (err) {
@@ -208,3 +215,5 @@ export async function unregisterPushTokenAsync() {
         console.warn('[Push] unregister skipped:', err?.message || err);
     }
 }
+
+export { isExpoGo };

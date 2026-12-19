@@ -1,17 +1,32 @@
-import * as Application from 'expo-application';
 import { Platform } from 'react-native';
 import { authFetch } from '../utils/authFetch';
 import { currentDeviceLabel } from '../utils/deviceLabel';
 
 let cachedDevice = null;
+let applicationModule;
+
+function loadApplication() {
+    if (applicationModule !== undefined) return applicationModule;
+    try {
+        applicationModule = require('expo-application');
+    } catch {
+        applicationModule = null;
+    }
+    return applicationModule;
+}
 
 async function deviceInfo() {
     if (cachedDevice) return cachedDevice;
     let deviceId = '';
+    const Application = loadApplication();
     try {
-        deviceId = Platform.OS === 'ios'
-            ? await Application.getIosIdForVendorAsync()
-            : Application.getAndroidId();
+        if (!Application) {
+            deviceId = '';
+        } else {
+            deviceId = Platform.OS === 'ios'
+                ? await Application.getIosIdForVendorAsync()
+                : Application.getAndroidId();
+        }
     } catch {
         deviceId = '';
     }

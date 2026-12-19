@@ -38,6 +38,7 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
     static let adminUrl = "pw.intercom.adminUrl"
     static let userId = "pw.intercom.userId"
     static let userName = "pw.intercom.userName"
+    static let token = "pw.intercom.token"
   }
 
   func start() {
@@ -59,12 +60,20 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
     pushRegistry = registry
   }
 
-  func configure(adminUrl: String, userId: String, userName: String) {
+  func configure(adminUrl: String, userId: String, userName: String, token: String) {
     defaults.set(adminUrl, forKey: Keys.adminUrl)
     defaults.set(userId, forKey: Keys.userId)
     defaults.set(userName, forKey: Keys.userName)
-    if let token = voipToken(), !token.isEmpty {
-      postVoipRegister(token)
+    defaults.set(token, forKey: Keys.token)
+    if let voip = voipToken(), !voip.isEmpty {
+      postVoipRegister(voip)
+    }
+  }
+
+  private func applyAuth(_ req: inout URLRequest) {
+    let token = (defaults.string(forKey: Keys.token) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !token.isEmpty {
+      req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     }
   }
 
@@ -226,6 +235,7 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
     var req = URLRequest(url: url)
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    applyAuth(&req)
     req.timeoutInterval = 8
     let userId = defaults.string(forKey: Keys.userId) ?? ""
     let body: [String: Any] = [
@@ -260,6 +270,7 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
     var req = URLRequest(url: url)
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    applyAuth(&req)
     req.timeoutInterval = 8
     req.httpBody = try? JSONSerialization.data(withJSONObject: body)
     URLSession.shared.dataTask(with: req).resume()
@@ -418,6 +429,7 @@ final class IntercomCallManager: NSObject, PKPushRegistryDelegate, CXProviderDel
     var req = URLRequest(url: url)
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    applyAuth(&req)
     req.timeoutInterval = 8
     req.httpBody = try? JSONSerialization.data(withJSONObject: [
       "userId": userId,

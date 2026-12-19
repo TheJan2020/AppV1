@@ -64,12 +64,52 @@ function bustUrl(url) {
     return `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`;
 }
 
+// Android home tiles each download a JPEG. Two at a time keeps the UI thread free.
+const ANDROID_PARALLEL = 2;
+let androidActive = 0;
+const androidQueue = [];
+
+function takeAndroidSlot() {
+    if (Platform.OS !== 'android') return Promise.resolve(() => {});
+    return new Promise((resolve) => {
+        const start = () => {
+            androidActive += 1;
+            let released = false;
+            resolve(() => {
+                if (released) return;
+                released = true;
+                androidActive -= 1;
+                const next = androidQueue.shift();
+                if (next) next();
+            });
+        };
+        if (androidActive < ANDROID_PARALLEL) start();
+        else androidQueue.push(start);
+    });
+}
+
 /**
  * One live snapshot frame to a unique file so expo-image reloads it.
  */
 export async function downloadLiveFrame(url, headers = {}, instanceId = 'cam') {
+    const release = await takeAndroidSlot();
     const dest = `${FileSystem.cacheDirectory}live_${instanceId}_${Date.now()}.jpg`;
-    const result = await FileSystem.downloadAsync(bustUrl(url), dest, { headers });
+    let result;
+    let timer;
+    try {
+        result = await Promise.race([
+            FileSystem.downloadAsync(bustUrl(url), dest, { headers }),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('image timeout')), 8000);
+            }),
+        ]);
+    } catch (e) {
+        await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
+        throw e;
+    } finally {
+        if (timer) clearTimeout(timer);
+        release();
+    }
     const contentType = String(
         result.headers?.['Content-Type'] || result.headers?.['content-type'] || ''
     ).toLowerCase();

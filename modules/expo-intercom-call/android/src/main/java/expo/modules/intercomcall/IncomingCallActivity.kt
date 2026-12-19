@@ -139,6 +139,12 @@ class IncomingCallActivity : Activity() {
       .put("username", IntercomCallStore.userName(this))
       .put("userName", IntercomCallStore.userName(this))
     postNative("answer", body)
+    val audioId = IntercomCallStore.audioId(this)
+    val url = bridgeAudioUrl(IntercomCallStore.adminUrl(this), audioId)
+    if (url.isNotEmpty()) {
+      IntercomBridgeAudio.attach(this)
+      IntercomBridgeAudio.start(url)
+    }
     openApp()
     finish()
   }
@@ -166,6 +172,8 @@ class IncomingCallActivity : Activity() {
         val conn = URL("${root}api/intercom/$path").openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.setRequestProperty("Content-Type", "application/json")
+        val token = IntercomCallStore.token(this@IncomingCallActivity).trim()
+        if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
         conn.doOutput = true
         conn.connectTimeout = 8000
         conn.readTimeout = 8000
@@ -176,6 +184,17 @@ class IncomingCallActivity : Activity() {
         // JS will retry after the app is open
       }
     }
+  }
+
+  private fun bridgeAudioUrl(adminUrl: String, audioId: String): String {
+    if (audioId.isBlank()) return ""
+    var root = adminUrl.trim().trimEnd('/')
+    root = when {
+      root.startsWith("https://") -> "wss://" + root.removePrefix("https://")
+      root.startsWith("http://") -> "ws://" + root.removePrefix("http://")
+      else -> return ""
+    }
+    return "$root/ws/intercom-audio?id=${java.net.URLEncoder.encode(audioId, "UTF-8")}"
   }
 
   companion object {

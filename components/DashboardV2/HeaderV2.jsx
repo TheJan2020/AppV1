@@ -1,19 +1,22 @@
-import React, { memo } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import React, { memo, useEffect, useState } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, Modal, Pressable } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Cloud, CloudRain, Sun, CloudSnow, CloudLightning, Bell, Users } from 'lucide-react-native';
+import { Cloud, CloudRain, Sun, CloudSnow, CloudLightning, Bell, Users, Phone } from 'lucide-react-native';
 import { CF } from '../../utils/typography';
-// Intercom line status disabled for now.
+// Intercom disabled for now.
 // import { getIntercomLineStatus, subscribeIntercomLineStatus } from '../../services/intercomLineStatus';
 
 function HeaderV2({ weather, cityName, userName, humidity, indoorTemp, onBellPress, unreadCount = 0, onUserPress, activeUsersCount = 0, onActiveUsersPress, loadHint = '' }) {
     const insets = useSafeAreaInsets();
-    // Intercom line status disabled for now.
+    // Intercom disabled for now.
     // const [line, setLine] = useState(getIntercomLineStatus);
     // const [lineOpen, setLineOpen] = useState(false);
     // useEffect(() => subscribeIntercomLineStatus(setLine), []);
-    // const showLine = line.level !== 'off';
-    // const lineColor = line.level === 'connected' ? '#22c55e' : line.level === 'error' ? '#ef4444' : '#eab308';
+    const showLine = false;
+    const lineColor = '#eab308';
+    const line = { title: '', detail: '' };
+    const lineOpen = false;
+    const setLineOpen = () => {};
 
     const capitalizeWords = (str) => {
         if (!str) return str;
@@ -85,7 +88,6 @@ function HeaderV2({ weather, cityName, userName, humidity, indoorTemp, onBellPre
                     )}
                 </TouchableOpacity>
                 <View style={styles.headerActions}>
-                    {/* Intercom phone status disabled for now.
                     {showLine && (
                         <TouchableOpacity
                             style={styles.headerIconBtn}
@@ -96,7 +98,6 @@ function HeaderV2({ weather, cityName, userName, humidity, indoorTemp, onBellPre
                             <Phone size={18} color={lineColor} />
                         </TouchableOpacity>
                     )}
-                    */}
                     <TouchableOpacity
                         style={styles.headerIconBtn}
                         onPress={onBellPress}
@@ -153,7 +154,6 @@ function HeaderV2({ weather, cityName, userName, humidity, indoorTemp, onBellPre
                     </TouchableOpacity>
                 )}
             </View>
-            {/* Intercom line popup disabled for now.
             <Modal
                 visible={showLine && lineOpen}
                 transparent
@@ -168,7 +168,6 @@ function HeaderV2({ weather, cityName, userName, humidity, indoorTemp, onBellPre
                     </Pressable>
                 </Pressable>
             </Modal>
-            */}
         </View>
     );
 }
